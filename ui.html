@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
+<title>Skybreak • Downhill MTB</title><style>
+@font-face{font-family:Anton;src:url(data:font/woff2;base64,@anton)}@font-face{font-family:Barlow;src:url(data:font/woff2;base64,@barlow);font-weight:700}
+*{box-sizing:border-box}body{margin:0;overflow:hidden;background:#172c39;color:white;font:700 15px Barlow,Arial,sans-serif;user-select:none;touch-action:none;--acid:#d2ff37;--edge:clamp(22px,4vw,84px);--top:clamp(18px,4.5vh,60px)}
+canvas,#veil,#shade,#cover,#hud,#panel,#loader{position:fixed;inset:0;width:100%;height:100%}
+#loader{display:grid;place-items:center;z-index:6;background:#14232a;color:var(--acid)}
+[hidden]{display:none!important}svg{width:1.45em;height:1.45em;stroke:currentColor;stroke-width:2;fill:none;stroke-linejoin:round;stroke-linecap:round;flex:none}
+#veil{pointer-events:none;background:linear-gradient(180deg,#0719294f,transparent 21%,transparent 67%,#07121e91),radial-gradient(ellipse at center,transparent 60%,#0b162629)}
+#shade{background:linear-gradient(90deg,#081725d9,rgba(8,21,32,.53) 29%,transparent 61%),linear-gradient(0deg,#06111680,transparent 29%)}
+#tools,.brand,.corner{position:fixed;top:var(--top);display:flex;gap:10px;align-items:center}
+#tools{right:var(--edge);z-index:4}.brand,.corner{left:var(--edge);height:42px}
+.brand{letter-spacing:2px;font-size:14px;font-style:italic}.brand svg{width:49px;height:34px;color:var(--acid);stroke:none;fill:currentColor}
+button{border:none;background:transparent;color:inherit;font:inherit;cursor:pointer;display:flex;align-items:center;justify-content:center;gap:10px;transition:background .18s,transform .18s;color:inherit;touch-action:manipulation}
+button:focus-visible{outline:3px solid white;outline-offset:3px}
+.icon{border:1px solid #ffffff5e;border-radius:50%;background:#0b192978;width:42px;height:42px;backdrop-filter:blur(9px)}.icon:hover{background:#0b1929be}.icon svg{width:19px;height:19px}
+.intro{position:absolute;top:49%;left:calc(var(--edge) + 1.5vw);transform:translateY(-50%)}
+.small{font-size:clamp(11px,1vw,16px);text-transform:uppercase;letter-spacing:2.3px;display:flex;align-items:center;gap:11px}
+.acid{color:var(--acid)}.line{width:36px;height:2px;background:currentColor}
+h1,h2,.big{font:400 min(10.5vw,20vh) /1 Anton,Impact,sans-serif;letter-spacing:-.035em;transform:skewX(-10deg);text-transform:uppercase;margin:.16em 0 .2em -.015em}
+h1{filter:drop-shadow(0 5px 20px #06101c30)}
+.details{display:flex;align-items:center;gap:1em;font-size:clamp(14px,1.25vw,22px)}
+.details span{display:flex;align-items:center;gap:7px}.details svg{width:1.1em;height:1.1em;color:var(--acid)}.sep{background:#fff6;width:1px;height:14px}
+.primary{background:var(--acid);color:#101c20;min-height:58px;padding:0 30px;gap:38px;font-size:18px;letter-spacing:1px;text-transform:uppercase;font-style:italic;clip-path:polygon(10px 0,100% 0,100% calc(100% - 10px),calc(100% - 10px) 100%,0 100%,0 10px)}
+.primary:hover{background:white;transform:translateY(-2px)}.row{display:flex;gap:22px;margin-top:clamp(28px,6vh,70px);align-items:center}
+.secondary{font-size:15px;padding:10px 0;border-bottom:1px solid #ffffff6b}.secondary:hover{color:var(--acid)}.secondary svg{width:18px}
+#record{font-size:13px;letter-spacing:1px;margin-top:17px}
+.help{position:absolute;left:calc(var(--edge) + 1.5vw);bottom:var(--top);display:flex;gap:24px;align-items:center;font-size:14px;text-shadow:0 2px 6px #0008}.help span{display:flex;align-items:center;gap:5px}
+kbd{font:700 13px Barlow;display:inline-grid;place-items:center;border:1px solid #fffa;height:26px;min-width:26px;padding:0 6px;border-radius:5px;background:#09182136}kbd:last-of-type{margin-right:4px}
+#hud{pointer-events:none;text-shadow:0 2px 6px #0009}.big{font-size:clamp(34px,4vw,72px);letter-spacing:.01em;margin:0}
+#timer{font-variant-numeric:tabular-nums}.corner{top:calc(var(--top) + 8px);display:block}
+#track{width:32%;position:absolute;top:calc(var(--top) + 18px);left:34%;background:#14202999;height:5px;border-radius:6px}
+#dist{height:100%;background:var(--acid)}#dot{position:absolute;top:-4px;width:12px;height:12px;background:var(--acid);transform:rotate(45deg);border:2px solid #162322}
+#meters{text-align:center;margin-top:10px;font-size:13px;letter-spacing:1px}
+#speedbox{position:absolute;bottom:var(--top);right:var(--edge);text-align:right}
+#speed{font-size:clamp(52px,7vw,112px)}
+#gatebox{position:absolute;bottom:var(--top);left:var(--edge)}
+#notice{position:absolute;top:23%;width:100%;text-align:center;font-size:clamp(26px,3vw,50px)}
+#tip{position:absolute;bottom:6%;width:100%;text-align:center;font-size:16px}
+#panel{display:grid;place-items:center;background:#04111dbc;backdrop-filter:blur(8px);z-index:3;text-align:center}
+#panel>div{max-width:min(90%,550px)}h2{font-size:clamp(38px,6vw,90px)}#panel .small,#panel .row{justify-content:center}#panel .row{margin-top:30px}
+p{font-size:17px;line-height:1.5}#touch{display:none;position:absolute;bottom:15px;left:4%;right:4%;justify-content:space-between;pointer-events:auto}
+#touch button{border:1px solid #fffb;background:#0b192990;border-radius:15px;width:65px;height:60px}#touch button:active{background:#758e13}
+@media(pointer:coarse),(max-width:700px){#touch{display:flex}.help{display:none}#speedbox,#gatebox{bottom:94px}#tip{bottom:23%;font-size:13px}#track{top:calc(var(--top) + 68px);left:25%;width:50%}.icon{height:36px;width:36px}#tools{gap:5px}.brand{font-size:11px;gap:6px}.brand svg{width:37px}.primary{min-height:48px;gap:20px;padding:0 20px;font-size:16px}.row{gap:16px}.details{gap:8px}.small{font-size:10px}.secondary{font-size:14px}#hud .small{letter-spacing:1px}#notice{top:32%}}
+@media(max-aspect-ratio:4/5){.intro{top:22%;transform:none}h1{font-size:18vw}#shade{background:linear-gradient(180deg,#041423ba,rgba(8,21,32,.48) 33%,transparent 65%)}.row{margin-top:24px}.brand{height:36px}}
+@media(max-height:540px){body{--top:12px}.help{display:none}.row{margin-top:20px}.primary{min-height:42px}.intro{top:54%}#panel .row{margin-top:12px}p{font-size:14px}.brand{height:34px}}
+#panel{overflow:auto;padding:16px;touch-action:pan-y}
+@media(max-width:850px){.help{font-size:12px;gap:12px}}
+#dual{display:none}.split #dual{display:block;position:absolute;inset:0}
+#dual:after{content:"";position:absolute;left:50%;height:100%;width:3px;background:#08141d}
+#dual div{position:absolute;bottom:5%;width:50%;text-align:center;font-size:clamp(12px,1.4vw,23px);white-space:pre;letter-spacing:1px}
+#player0,#player1{padding:12px 0;background:#06101b94}#player1,#status1{left:50%}#dual #status0,#dual #status1{bottom:15%;color:var(--acid)}
+.split #tip,.split #touch,.split #gatebox,.split #speedbox,.split #track{display:none}
+.split #notice{z-index:2}.split #notice:not(:empty){background:#0b182597;padding:12px}
+#duo{color:var(--acid)}
+@media(max-width:480px){.intro .row{gap:13px;flex-wrap:wrap}.intro .primary{padding:0 12px;gap:8px;font-size:14px}.secondary{font-size:13px}.intro{right:2vw}.details{font-size:13px}#dual div{font-size:10px;letter-spacing:0}}
+</style></head>
+<body>
+<svg style="display:none" xmlns="http://www.w3.org/2000/svg">
+<symbol id="peak" viewBox="0 0 60 36"><path d="M0 33 23 3h10L10 33zm17 0L39 3h8l12 30H48L41 15 28 33zm16 0 7-10 4 10z"/></symbol>
+<symbol id="sound" viewBox="0 0 24 24"><path d="M3 9h4l5-5v16l-5-5H3zM16 8q4 4 0 8m3-11q7 7 0 14"/></symbol>
+<symbol id="mute" viewBox="0 0 24 24"><path d="M3 9h4l5-5v16l-5-5H3zM16 9l6 6m0-6-6 6"/></symbol>
+<symbol id="full" viewBox="0 0 24 24"><path d="M3 9V3h6m6 0h6v6m0 6v6h-6m-6 0H3v-6"/></symbol>
+<symbol id="cam" viewBox="0 0 24 24"><path d="M3 6h12v12H3zM15 10l7-4v12l-7-4z"/></symbol>
+<symbol id="arrow" viewBox="0 0 24 24"><path d="M3 12h17m-7-7 7 7-7 7"/></symbol>
+<symbol id="down" viewBox="0 0 24 24"><path d="m3 19 8-15 4 8 2-3 5 10zM8 10l3 2 2-3"/></symbol>
+<symbol id="gate" viewBox="0 0 24 24"><path d="M5 22V3m0 1C10 0 13 8 20 4v10c-7 4-10-4-15 0"/></symbol>
+</svg>
+<canvas id="world"></canvas><div id="veil"></div>
+<div id="cover">
+<div id="shade"></div>
+<div class="brand"><svg><use href="#peak"/></svg>DOWNHILL MTB</div>
+<div class="intro">
+<div class="small acid"><i class="line"></i>Open ridge race</div>
+<h1>Skybreak</h1>
+<div class="details"><span><svg><use href="#down"/></svg>1.56 km</span><i class="sep"></i><span><svg><use href="#gate"/></svg>4 riders</span><i class="sep"></i><span><svg style="transform:rotate(-45deg)"><use href="#arrow"/></svg>Free route</span></div>
+<div class="row"><button class="primary" id="start">Solo race <svg><use href="#arrow"/></svg></button><button class="secondary" id="duo">2 players</button><button id="how" class="secondary">How to play</button></div>
+<div class="acid" id="record"></div>
+</div>
+<div class="help"><span><kbd>A</kbd><kbd>D</kbd> Steer</span><span><kbd>W</kbd> Pedal</span><span><kbd>S</kbd> Brake / drift</span><span><kbd>Space</kbd> Jump / hold to flip</span><span><kbd>C</kbd> Camera</span></div>
+</div>
+<div id="hud" hidden>
+<div id="dual"><div id="player0"></div><div id="player1"></div><div id="status0"></div><div id="status1"></div></div>
+<div class="corner"><div id="timer" class="big">0:00.00</div><div class="small acid" id="pen"></div></div>
+<div id="track"><div id="dist"></div><div id="dot"></div><div id="meters"></div></div>
+<div id="speedbox"><div id="speed" class="big">0</div><span class="small acid" style="justify-content:end">km/h</span></div>
+<div id="gatebox"><div class="big" id="gates"></div><span class="small acid">Position</span></div>
+<div id="notice" class="big"></div><div id="tip"></div>
+<div id="touch"><button data-key="a">◀</button><button data-key="d">▶</button><div style="flex:1"></div><button data-key="s">Brake</button><button data-key=" ">Jump</button><button data-key="w">Pedal</button></div>
+</div>
+<div id="tools"><button class="icon" id="camera" title="Switch camera (C)" hidden><svg><use href="#cam"/></svg></button><button class="icon" id="audio" title="Sound on/off (M)"><svg><use href="#sound"/></svg></button><button class="icon" id="fullscreen" title="Full screen (F)"><svg><use href="#full"/></svg></button><button class="icon" id="pause" title="Pause (Esc)" hidden><svg viewBox="0 0 24 24"><path d="M8 5v14M16 5v14" stroke-width="4"/></svg></button></div>
+<div id="panel" hidden><div><div class="small acid" id="sub"></div><h2 id="title"></h2><p id="info"></p><div class="row"><button class="primary" id="go"></button><button class="secondary" id="back"></button></div></div></div>
+<div id="loader" class="small">Loading summit…</div>
+<script>const skyline='data:image/png;base64,@city';@code</script></body></html>
