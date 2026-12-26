@@ -3,21 +3,22 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
-  <meta name="description" content="Skybreak is a 3D downhill mountain biking game with manual physics, banked dirt berms, wooden ramps, canyon bridge, stunts, and split-screen racing.">
-  <meta name="theme-color" content="#1e394b">
-  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23132533'/%3E%3Cpath d='M8 46 25 18h8L17 46zm14 0L40 16h8l10 30H48L42 29 31 46z' fill='%23d2ff37'/%3E%3C/svg%3E">
+  <meta name="description" content="Skybreak is a 3D downhill mountain biking game with manual physics, banked dirt berms, wooden kickers, a canyon bridge, and sweeping mountain-edge views above the city skyline.">
+  <meta name="theme-color" content="#2d5f80">
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23132533'/%3E%3Cpath d='M8 46 25 18h8L17 46zm14 0L40 16h8l10 30H48L42 29 31 46z' fill='%23ffc94d'/%3E%3C/svg%3E">
   <title>Skybreak • Downhill MTB</title>
   <style>
     @font-face { font-family: Anton; src: url(data:font/woff2;base64,@anton) format('woff2'); font-display: swap; }
     @font-face { font-family: Barlow; src: url(data:font/woff2;base64,@barlow) format('woff2'); font-weight: 700; font-display: swap; }
 
     :root {
-      --acid: #d2ff37;
-      --amber: #ffae24;
-      --ink: #101b24;
-      --glass: rgba(11, 24, 34, 0.54);
-      --border: rgba(255, 255, 255, 0.28);
-      --edge: clamp(18px, 4vw, 68px);
+      --gold: #ffc43d;
+      --gold-deep: #f0950f;
+      --acid: #d9f55b;
+      --ink: #121e28;
+      --glass: rgba(12, 26, 38, 0.42);
+      --border: rgba(255, 255, 255, 0.34);
+      --edge: clamp(18px, 3.6vw, 58px);
       --top: max(16px, env(safe-area-inset-top, 0px));
       --bot: max(16px, env(safe-area-inset-bottom, 0px));
       --left: max(var(--edge), env(safe-area-inset-left, 0px));
@@ -30,7 +31,7 @@
       width: 100%;
       height: 100%;
       overflow: hidden;
-      background: #1a3242;
+      background: #3d6d8c;
       color: #ffffff;
       font: 700 15px/1.35 Barlow, system-ui, -apple-system, sans-serif;
       user-select: none;
@@ -39,7 +40,7 @@
     }
 
     [hidden] { display: none !important; }
-    svg { width: 1.3em; height: 1.3em; stroke: currentColor; stroke-width: 2.1; fill: none; stroke-linejoin: round; stroke-linecap: round; flex: none; }
+    svg { width: 1.25em; height: 1.25em; stroke: currentColor; stroke-width: 2.1; fill: none; stroke-linejoin: round; stroke-linecap: round; flex: none; }
 
     canvas, #cover, #hud, #panel, #loader {
       position: fixed;
@@ -51,20 +52,19 @@
     #loader {
       display: grid;
       place-items: center;
-      background: #132533;
-      color: var(--acid);
-      letter-spacing: 0.2em;
+      background: linear-gradient(180deg, #274f6d, #132533);
+      color: var(--gold);
+      letter-spacing: 0.22em;
       text-transform: uppercase;
       font-size: 13px;
       z-index: 20;
-      transition: opacity 0.28s ease;
+      transition: opacity 0.3s ease;
     }
 
-    /* ----- Cover Screen ----- */
+    /* ----- Clean Cinematic Cover Screen (no dark mud over the 3D scene!) ----- */
     #cover {
       z-index: 5;
-      background: linear-gradient(90deg, rgba(8, 20, 31, 0.72) 0%, rgba(8, 20, 31, 0.34) 44%, transparent 74%),
-                  linear-gradient(0deg, rgba(6, 15, 22, 0.56) 0%, transparent 32%);
+      background: linear-gradient(180deg, rgba(10, 32, 52, 0.36) 0%, rgba(10, 32, 52, 0) 30%, rgba(6, 18, 12, 0) 64%, rgba(6, 18, 12, 0.44) 100%);
       pointer-events: none;
     }
     .brand {
@@ -73,20 +73,19 @@
       left: var(--left);
       display: flex;
       align-items: center;
-      gap: 10px;
-      font-size: 13px;
-      letter-spacing: 0.16em;
+      gap: 9px;
+      font-size: 12px;
+      letter-spacing: 0.18em;
       text-transform: uppercase;
       font-style: italic;
-      opacity: 0.94;
+      text-shadow: 0 2px 10px rgba(0, 0, 0, 0.42);
     }
-    .brand svg { width: 38px; height: 24px; fill: var(--acid); stroke: none; }
+    .brand svg { width: 34px; height: 22px; fill: var(--gold); stroke: none; }
 
     .hero {
-      position: absolute;
+      position: fixed;
       left: var(--left);
-      top: 50%;
-      transform: translateY(-50%);
+      bottom: clamp(32px, 11vh, 96px);
       max-width: min(560px, calc(100vw - var(--left) - var(--right)));
       pointer-events: auto;
     }
@@ -94,35 +93,31 @@
       display: inline-flex;
       align-items: center;
       gap: 10px;
-      font-size: clamp(11px, 1vw, 14px);
+      font-size: clamp(11px, 0.95vw, 13px);
       letter-spacing: 0.2em;
       text-transform: uppercase;
-      color: var(--amber);
-      margin-bottom: 10px;
+      color: rgba(255, 255, 255, 0.92);
+      text-shadow: 0 2px 10px rgba(0, 0, 0, 0.55);
+      margin-bottom: 6px;
     }
-    .eyebrow i { width: 28px; height: 2px; background: currentColor; }
+    .eyebrow i { width: 26px; height: 2px; background: var(--gold); }
     h1 {
-      font: 400 clamp(56px, 11vw, 138px)/0.94 Anton, Impact, sans-serif;
+      font: 400 clamp(58px, 10.5vw, 128px)/0.92 Anton, Impact, sans-serif;
       letter-spacing: -0.02em;
       text-transform: uppercase;
-      margin: 0 0 12px;
+      margin: 0 0 18px;
       text-wrap: balance;
-      transform: skewX(-6deg);
+      transform: skewX(-7deg);
       transform-origin: left center;
-      text-shadow: 0 10px 30px rgba(4, 12, 20, 0.45);
+      text-shadow: 0 10px 30px rgba(6, 18, 28, 0.55);
     }
-    .tagline {
-      margin: 0 0 28px;
-      font-size: clamp(14px, 1.3vw, 18px);
-      color: rgba(255, 255, 255, 0.9);
-      text-shadow: 0 2px 10px rgba(0, 0, 0, 0.4);
-      max-width: 44ch;
-    }
+    h1 span { color: var(--gold); }
+
     .actions {
       display: flex;
       flex-wrap: wrap;
       align-items: center;
-      gap: 16px;
+      gap: 12px;
     }
     button {
       border: none;
@@ -133,24 +128,32 @@
       display: inline-flex;
       align-items: center;
       justify-content: center;
-      gap: 10px;
+      gap: 9px;
       touch-action: manipulation;
       transition: transform 0.16s ease, background-color 0.16s ease, opacity 0.2s ease;
     }
     button:focus-visible { outline: 3px solid #ffffff; outline-offset: 3px; }
 
     .btn-primary {
-      background: linear-gradient(180deg, #e1ff57, var(--acid));
+      position: relative;
+      background: linear-gradient(180deg, #ffd45e, var(--gold-deep));
       color: var(--ink);
       min-height: 52px;
-      padding: 0 28px;
+      padding: 0 32px;
       border-radius: 999px;
       font-size: 16px;
-      letter-spacing: 0.08em;
+      letter-spacing: 0.1em;
       text-transform: uppercase;
-      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.28);
+      box-shadow: 0 10px 28px rgba(10, 20, 30, 0.34), 0 0 0 0 rgba(255, 196, 61, 0.55);
+      animation: pulseRing 2.6s ease-out infinite;
     }
-    .btn-primary:hover { transform: translateY(-2px); background: #ffffff; }
+    .btn-primary:hover { transform: translateY(-2px); filter: brightness(1.05); }
+    @keyframes pulseRing {
+      0% { box-shadow: 0 10px 28px rgba(10, 20, 30, 0.34), 0 0 0 0 rgba(255, 196, 61, 0.52); }
+      70% { box-shadow: 0 10px 28px rgba(10, 20, 30, 0.34), 0 0 0 14px rgba(255, 196, 61, 0); }
+      100% { box-shadow: 0 10px 28px rgba(10, 20, 30, 0.34), 0 0 0 0 rgba(255, 196, 61, 0); }
+    }
+
     .btn-secondary {
       min-height: 46px;
       padding: 0 18px;
@@ -158,18 +161,20 @@
       border: 1px solid var(--border);
       background: var(--glass);
       backdrop-filter: blur(8px);
-      font-size: 14px;
-      letter-spacing: 0.08em;
+      font-size: 13px;
+      letter-spacing: 0.09em;
       text-transform: uppercase;
+      text-shadow: 0 1px 6px rgba(0, 0, 0, 0.35);
     }
-    .btn-secondary:hover { background: rgba(18, 36, 48, 0.8); color: var(--acid); }
+    .btn-secondary:hover { background: rgba(14, 30, 44, 0.72); color: var(--gold); }
 
     #record {
-      margin-top: 18px;
-      font-size: 13px;
-      letter-spacing: 0.16em;
-      color: var(--acid);
-      min-height: 18px;
+      margin-top: 14px;
+      font-size: 12px;
+      letter-spacing: 0.18em;
+      color: var(--gold);
+      min-height: 16px;
+      text-shadow: 0 2px 8px rgba(0, 0, 0, 0.55);
       font-variant-numeric: tabular-nums;
     }
 
@@ -183,20 +188,20 @@
       z-index: 12;
     }
     .icon-btn {
-      width: 42px;
-      height: 42px;
+      width: 40px;
+      height: 40px;
       border-radius: 50%;
       border: 1px solid var(--border);
       background: var(--glass);
       backdrop-filter: blur(8px);
     }
-    .icon-btn:hover { background: rgba(18, 36, 48, 0.85); color: var(--acid); }
+    .icon-btn:hover { background: rgba(14, 30, 44, 0.76); color: var(--gold); }
 
-    /* ----- Minimalist In-Game HUD ----- */
+    /* ----- Ultra-Minimal In-Game HUD ----- */
     #hud {
       z-index: 6;
       pointer-events: none;
-      text-shadow: 0 2px 8px rgba(0, 0, 0, 0.55);
+      text-shadow: 0 2px 10px rgba(0, 0, 0, 0.62);
     }
     .hud-tl {
       position: fixed;
@@ -204,49 +209,49 @@
       left: var(--left);
       display: flex;
       align-items: baseline;
-      gap: 18px;
+      gap: 16px;
     }
     #timer {
-      font: 400 clamp(26px, 3vw, 42px)/1 Anton, Impact, sans-serif;
+      font: 400 clamp(24px, 2.7vw, 36px)/1 Anton, Impact, sans-serif;
       font-variant-numeric: tabular-nums;
       letter-spacing: 0.02em;
     }
-    .score-wrap { font-size: 13px; letter-spacing: 0.14em; color: var(--acid); font-variant-numeric: tabular-nums; }
-    .score-wrap b { font-size: 18px; color: #fff; margin-left: 4px; }
+    .score-wrap { font-size: 11px; letter-spacing: 0.15em; color: var(--gold); font-variant-numeric: tabular-nums; }
+    .score-wrap b { font-size: 16px; color: #ffffff; margin-left: 4px; }
 
     .progress {
       position: fixed;
-      top: calc(var(--top) + 6px);
+      top: calc(var(--top) + 8px);
       left: 50%;
       transform: translateX(-50%);
-      width: min(260px, 34vw);
+      width: min(220px, 32vw);
       text-align: center;
     }
     .bar {
       width: 100%;
-      height: 4px;
+      height: 3px;
       border-radius: 99px;
-      background: rgba(10, 22, 32, 0.5);
+      background: rgba(10, 22, 32, 0.42);
       overflow: hidden;
     }
-    #distFill { height: 100%; width: 0%; background: var(--acid); }
-    #meters { margin-top: 6px; font-size: 11px; letter-spacing: 0.14em; opacity: 0.92; font-variant-numeric: tabular-nums; }
+    #distFill { height: 100%; width: 0%; background: var(--gold); }
+    #meters { margin-top: 5px; font-size: 10px; letter-spacing: 0.15em; opacity: 0.92; font-variant-numeric: tabular-nums; }
 
     #hint {
       position: fixed;
-      top: calc(var(--top) + 46px);
+      top: calc(var(--top) + 40px);
       left: 50%;
       transform: translateX(-50%);
       display: flex;
       flex-wrap: wrap;
       justify-content: center;
       gap: 12px;
-      padding: 8px 16px;
+      padding: 6px 14px;
       border-radius: 999px;
-      background: rgba(9, 20, 29, 0.56);
+      background: rgba(9, 20, 29, 0.48);
       backdrop-filter: blur(8px);
-      border: 1px solid rgba(255, 255, 255, 0.16);
-      font-size: 12px;
+      border: 1px solid rgba(255, 255, 255, 0.18);
+      font-size: 11px;
       letter-spacing: 0.05em;
       white-space: nowrap;
       transition: opacity 0.65s ease, transform 0.65s ease;
@@ -259,29 +264,29 @@
     #hint kbd {
       display: inline-grid;
       place-items: center;
-      min-width: 22px;
-      height: 20px;
-      padding: 0 5px;
+      min-width: 20px;
+      height: 18px;
+      padding: 0 4px;
       border-radius: 4px;
       border: 1px solid rgba(255, 255, 255, 0.55);
-      background: rgba(255, 255, 255, 0.1);
-      font: 700 11px/1 Barlow, sans-serif;
+      background: rgba(255, 255, 255, 0.12);
+      font: 700 10px/1 Barlow, sans-serif;
       margin-right: 4px;
     }
 
     #notice {
       position: fixed;
-      top: 24%;
+      top: 23%;
       left: 50%;
       transform: translateX(-50%);
-      font: 400 clamp(30px, 4.4vw, 62px)/1 Anton, Impact, sans-serif;
+      font: 400 clamp(28px, 4.2vw, 56px)/1 Anton, Impact, sans-serif;
       letter-spacing: 0.03em;
       text-transform: uppercase;
-      color: var(--acid);
+      color: var(--gold);
       text-align: center;
       pointer-events: none;
     }
-    #notice.danger { color: #ff5b3e; }
+    #notice.danger { color: #ff6246; }
 
     .speed-box {
       position: fixed;
@@ -290,11 +295,11 @@
       text-align: right;
     }
     #speed {
-      font: 400 clamp(44px, 6.2vw, 84px)/0.92 Anton, Impact, sans-serif;
+      font: 400 clamp(40px, 5.4vw, 72px)/0.92 Anton, Impact, sans-serif;
       font-variant-numeric: tabular-nums;
       letter-spacing: -0.02em;
     }
-    .unit { font-size: 11px; letter-spacing: 0.18em; color: var(--acid); text-transform: uppercase; }
+    .unit { font-size: 10px; letter-spacing: 0.18em; color: var(--gold); text-transform: uppercase; }
 
     #rankBox {
       position: fixed;
@@ -302,7 +307,7 @@
       left: var(--left);
     }
     #rank {
-      font: 400 clamp(28px, 3.8vw, 48px)/1 Anton, Impact, sans-serif;
+      font: 400 clamp(26px, 3.4vw, 44px)/1 Anton, Impact, sans-serif;
       font-variant-numeric: tabular-nums;
     }
 
@@ -327,7 +332,7 @@
     }
     #duo0, #duo1 { bottom: calc(var(--bot) + 4px); }
     #duo1, #duoTip1 { left: 50%; }
-    #duoTip0, #duoTip1 { bottom: calc(var(--bot) + 32px); color: var(--acid); }
+    #duoTip0, #duoTip1 { bottom: calc(var(--bot) + 32px); color: var(--gold); }
     .split .speed-box, .split #rankBox, .split .progress, .split #hint, .split #touch { display: none; }
 
     /* ----- Modal Dialog (Pause / Finish) ----- */
@@ -336,27 +341,27 @@
       display: grid;
       place-items: center;
       padding: 20px;
-      background: rgba(6, 17, 26, 0.72);
+      background: rgba(8, 20, 30, 0.65);
       backdrop-filter: blur(10px);
     }
     .card {
-      width: min(500px, 100%);
+      width: min(480px, 100%);
       text-align: center;
-      padding: 34px 28px;
+      padding: 32px 26px;
       border-radius: 20px;
-      border: 1px solid rgba(255, 255, 255, 0.16);
+      border: 1px solid rgba(255, 255, 255, 0.18);
       background: rgba(14, 29, 41, 0.92);
       box-shadow: 0 24px 60px rgba(0, 0, 0, 0.45);
     }
-    #sub { font-size: 12px; letter-spacing: 0.2em; text-transform: uppercase; color: var(--amber); margin-bottom: 6px; }
+    #sub { font-size: 11px; letter-spacing: 0.2em; text-transform: uppercase; color: var(--gold); margin-bottom: 6px; }
     #title {
-      font: 400 clamp(36px, 5vw, 60px)/1 Anton, Impact, sans-serif;
+      font: 400 clamp(36px, 5vw, 58px)/1 Anton, Impact, sans-serif;
       text-transform: uppercase;
       text-wrap: balance;
       margin: 0 0 14px;
     }
     #info { margin: 0 0 24px; font-size: 15px; line-height: 1.65; color: rgba(255, 255, 255, 0.88); }
-    #info strong { color: var(--acid); }
+    #info strong { color: var(--gold); }
     .card .actions { justify-content: center; }
 
     /* ----- Touch Controls ----- */
@@ -377,13 +382,13 @@
       min-height: 52px;
       padding: 0 12px;
       border-radius: 14px;
-      border: 1px solid rgba(255, 255, 255, 0.45);
-      background: rgba(10, 22, 32, 0.62);
+      border: 1px solid rgba(255, 255, 255, 0.48);
+      background: rgba(10, 22, 32, 0.56);
       backdrop-filter: blur(6px);
       font-size: 13px;
       letter-spacing: 0.04em;
     }
-    #touch button:active { background: var(--acid); color: var(--ink); }
+    #touch button:active { background: var(--gold); color: var(--ink); }
 
     @media (pointer: coarse), (max-width: 720px) {
       .icon-btn { width: 44px; height: 44px; }
@@ -394,6 +399,7 @@
     }
 
     @media (prefers-reduced-motion: reduce) {
+      .btn-primary { animation: none; }
       button, #hint, #loader { transition-duration: 0.01s; }
     }
   </style>
@@ -409,16 +415,15 @@
     <symbol id="ico-pause" viewBox="0 0 24 24"><path d="M8 5v14M16 5v14" stroke-width="3.5"/></symbol>
   </svg>
 
-  <canvas id="world" role="img" aria-label="Skybreak 3D downhill mountain biking game canvas"></canvas>
+  <canvas id="world" role="img" aria-label="Skybreak 3D downhill mountain biking view"></canvas>
 
   <main id="cover">
-    <div class="brand"><svg aria-hidden="true"><use href="#ico-peak"/></svg>Skybreak MTB</div>
+    <div class="brand"><svg aria-hidden="true"><use href="#ico-peak"/></svg>Downhill MTB</div>
     <section class="hero">
-      <div class="eyebrow"><i></i>1.6 km mountain-edge trail</div>
-      <h1>Skybreak</h1>
-      <p class="tagline">Full manual control down carved dirt berms, wooden kickers, a canyon bridge, and a rock garden above the city skyline.</p>
+      <div class="eyebrow"><i></i>1.6 km mountain-edge ride</div>
+      <h1>Sky<span>break</span></h1>
       <div class="actions">
-        <button class="btn-primary" id="startSolo"><svg aria-hidden="true"><use href="#ico-play"/></svg>Ride Solo</button>
+        <button class="btn-primary" id="startSolo"><svg aria-hidden="true"><use href="#ico-play"/></svg>Play</button>
         <button class="btn-secondary" id="startRace">Race AI</button>
         <button class="btn-secondary" id="startDuo">2 Players</button>
       </div>
