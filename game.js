@@ -1,30 +1,28 @@
 import * as T from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import {
-  BOULDERS,
-  BRIDGE,
-  CHECKPOINTS,
-  CHEVRONS,
+  ARC_R,
   COURSE_LEN,
-  RAMPS,
-  SCENIC_ROCKS,
-  TREES,
+  ROCKS,
+  SHRUBS,
+  SPECTATORS,
+  THETA_0,
+  VALLEY_Y,
   baseY,
-  bridgeDeckY,
   clamp,
   mix,
-  rampHeightAt,
+  pathHalfWidth,
+  pathOffset,
   ridgeHalfWidth,
+  ridgeRadius,
   sampleSurface,
   sm,
   terrainYFromTrail,
-  trailD2xDs2,
-  trailHalfWidth,
+  trailPos,
   trailToWorld,
-  trailX,
   trailYaw,
 } from './course.mjs';
-import { aiControl, createRider, stepRider } from './physics.mjs';
+import { aiControl, createRider, respawnRider, stepRider } from './physics.mjs';
 import { SoundEngine } from './audio.mjs';
 
 const $ = id => document.getElementById(id);
@@ -33,20 +31,22 @@ const TAU = PI * 2;
 const V = (x = 0, y = 0, z = 0) => new T.Vector3(x, y, z);
 const C = hex => new T.Color(hex);
 
-// Optional capture-mode flags (inactive for all regular players).
+// Optional capture flags (inactive for normal players).
 const urlParams = new URLSearchParams(location.search);
 const CAP_MODE = urlParams.has('cap');
-const CAP_S = CAP_MODE ? clamp(Number(urlParams.get('s')) || 0, 0, COURSE_LEN - 20) : 0;
-const CAP_CAM = CAP_MODE && urlParams.has('cam') ? clamp(Number(urlParams.get('cam')) || 0, 0, 2) : 0;
+const CAP_S = CAP_MODE ? clamp(Number(urlParams.get('s')) || 0, 0, COURSE_LEN - 25) : 0;
+const CAP_CAM = CAP_MODE && urlParams.has('cam') ? clamp(Number(urlParams.get('cam')) || 0, 0, 1) : 0;
+const CAP_SPEED = CAP_MODE && urlParams.has('speed') ? clamp(Number(urlParams.get('speed')) || 0, 0, 35) : 0;
+const FORCE_TOUCH = urlParams.has('touch');
+if (FORCE_TOUCH) document.body.classList.add('force-touch');
 
-// Deterministic PRNG for visual placement & procedural textures.
-let seed = 710;
+let seed = 3141;
 function rand() {
   seed = (Math.imul(seed, 1664525) + 1013904223) | 0;
   return (seed >>> 0) / 4294967296;
 }
 
-// ---------- Renderer, Scene, Golden-Hour Lighting & Atmospheric Sky ----------
+// ---------- Renderer, Bright Sunny Sky Dome & Atmospheric Haze ----------
 const canvas = $('world');
 const renderer = new T.WebGLRenderer({
   canvas,
@@ -55,75 +55,74 @@ const renderer = new T.WebGLRenderer({
   powerPreference: 'high-performance',
 });
 renderer.toneMapping = T.ACESFilmicToneMapping;
-renderer.toneMappingExposure = 1.04;
+renderer.toneMappingExposure = 1.06;
 renderer.outputColorSpace = T.SRGBColorSpace;
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = T.PCFSoftShadowMap;
 
 const scene = new T.Scene();
-scene.background = C(0x88b9dc);
-scene.fog = new T.FogExp2(0xa5c5da, 0.00125);
+scene.background = C(0x90bcd9);
+scene.fog = new T.FogExp2(0xb6d0e0, 0.00044);
 
-const cam = new T.PerspectiveCamera(62, 1, 0.036, 2600);
+const cam = new T.PerspectiveCamera(68, 1, 0.08, 6800);
 
-// Warm late-afternoon sun aligned to the upper-left flare in city.png.
-const sun = new T.DirectionalLight(0xffe8c2, 2.45);
+// Warm afternoon directional sun casting long shadows across the exposed ridge.
+const sun = new T.DirectionalLight(0xfff0d1, 2.45);
 sun.castShadow = true;
 sun.shadow.mapSize.set(2048, 2048);
 Object.assign(sun.shadow.camera, {
-  left: -18,
-  right: 18,
-  top: 18,
-  bottom: -18,
+  left: -24,
+  right: 24,
+  top: 24,
+  bottom: -24,
   near: 1,
-  far: 95,
+  far: 115,
 });
-sun.shadow.normalBias = 0.02;
-sun.shadow.bias = -0.0002;
+sun.shadow.normalBias = 0.025;
+sun.shadow.bias = -0.00025;
 
-const hemi = new T.HemisphereLight(0xcbe6ff, 0x7e6d52, 1.55);
+const hemi = new T.HemisphereLight(0xc2e5ff, 0x738544, 1.56);
 scene.add(hemi, sun, sun.target);
 
-// Panoramic city + alpine peaks sky dome.
-const texLoader = new T.TextureLoader();
-const skyTex = texLoader.load(
-  skyline,
-  () => {
-    $('loader').hidden = true;
-  },
-  undefined,
-  () => {
-    $('loader').hidden = true;
-  }
-);
-skyTex.colorSpace = T.SRGBColorSpace;
-skyTex.wrapS = T.MirroredRepeatWrapping;
-setTimeout(() => {
-  const ld = $('loader');
-  if (ld) ld.hidden = true;
-}, 1800);
-
+// Procedural luminous sunny sky dome with soft horizon clouds (zero external skyscraper bitmap).
 const sky = new T.Mesh(
-  new T.SphereGeometry(2100, 48, 32),
+  new T.SphereGeometry(5600, 32, 20),
   new T.ShaderMaterial({
-    uniforms: { map: { value: skyTex } },
     side: T.BackSide,
     depthWrite: false,
     fog: false,
     vertexShader:
-      'varying vec3 vDir; void main(){ vDir = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
+      'varying vec3 vDir; void main(){ vDir = normalize(position); gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
     fragmentShader: `
-      uniform sampler2D map;
       varying vec3 vDir;
+      float hash(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+      float noise(vec2 p){
+        vec2 i = floor(p); vec2 f = fract(p); f = f * f * (3.0 - 2.0 * f);
+        return mix(mix(hash(i), hash(i + vec2(1.0, 0.0)), f.x),
+                   mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), f.x), f.y);
+      }
       void main() {
-        vec3 a = normalize(vDir);
-        float angle = atan(a.x, -a.z);
-        float u = 0.5 + 0.495 * tanh(angle * 0.88);
-        float v = 0.785 + asin(clamp(a.y, -1.0, 1.0)) / 1.27;
-        vec3 c = texture2D(map, vec2(u, clamp(v, 0.001, 0.999))).rgb;
-        c = mix(c, vec3(0.085, 0.34, 0.73), smoothstep(0.90, 1.01, v));
-        c = mix(c, vec3(0.16, 0.28, 0.36), 1.0 - smoothstep(-0.12, 0.07, v));
-        gl_FragColor = vec4(c * 0.91 + vec3(0.04, 0.055, 0.07), 1.0);
+        vec3 d = normalize(vDir);
+        float h = clamp(d.y, 0.0, 1.0);
+        vec3 zenith = vec3(0.24, 0.56, 0.85);
+        vec3 midSky = vec3(0.49, 0.74, 0.91);
+        vec3 horizon = vec3(0.71, 0.82, 0.88);
+        vec3 col = mix(horizon, midSky, smoothstep(0.0, 0.22, h));
+        col = mix(col, zenith, smoothstep(0.18, 0.78, h));
+        // Soft sunlit cumulus clouds drifting along upper horizon band.
+        if (d.y > 0.015) {
+          vec2 cuv = d.xz / (d.y + 0.19) * 1.55;
+          float c = noise(cuv) * 0.55 + noise(cuv * 2.4 + 4.1) * 0.3 + noise(cuv * 5.0) * 0.15;
+          float puff = smoothstep(0.55, 0.79, c) * smoothstep(0.015, 0.16, d.y) * (1.0 - smoothstep(0.45, 0.88, d.y));
+          col = mix(col, vec3(0.97, 0.97, 0.94), puff * 0.68);
+        }
+        // Subtle warm solar glow.
+        float sunGlow = pow(max(0.0, dot(d, normalize(vec3(-0.65, 0.42, -0.55)))), 18.0);
+        col += vec3(0.95, 0.84, 0.62) * sunGlow * 0.32;
+        if (d.y < 0.0) {
+          col = mix(horizon, vec3(0.68, 0.79, 0.85), smoothstep(0.0, -0.3, d.y));
+        }
+        gl_FragColor = vec4(col, 1.0);
         #include <colorspace_fragment>
       }
     `,
@@ -132,7 +131,7 @@ const sky = new T.Mesh(
 sky.renderOrder = -10;
 scene.add(sky);
 
-// Fast optional 6-tap radial speed-rush & subtle vignette post-FX.
+// 8-tap jittered radial speed-blur post-FX (keeps hands, bars, tire & center horizon razor sharp!).
 const postTarget = new T.WebGLRenderTarget(1, 1, { samples: CAP_MODE ? 0 : 2 });
 const fxUniforms = {
   frame: { value: postTarget.texture },
@@ -155,21 +154,20 @@ postScene.add(
         uniform sampler2D frame;
         uniform float rush, slide, bars;
         void main() {
-          vec2 p = uv0 - vec2(0.5, 0.51);
+          vec2 p = uv0 - vec2(0.5, 0.52);
           float dist = length(p);
           float edge = smoothstep(0.18, 0.65, dist);
-          float strength = rush * edge * (1.0 - 0.9 * bars * (1.0 - smoothstep(0.08, 0.26, uv0.y)));
-          vec2 flow = (p * vec2(0.075, 0.065) + vec2(0.042 * slide, 0.0)) * strength;
+          float cockpitMask = 1.0 - bars * (1.0 - smoothstep(0.15, 0.31, uv0.y));
+          float strength = rush * edge * cockpitMask;
+          vec2 flow = (p * vec2(0.145, 0.115) + vec2(0.048 * slide, 0.0)) * strength;
           vec3 col = texture2D(frame, uv0).rgb;
-          if (strength > 0.008) {
+          if (strength > 0.006) {
             float offset = fract(dot(gl_FragCoord.xy, vec2(0.754877, 0.56984)));
-            for (int i = 0; i < 6; i++) {
-              col += texture2D(frame, uv0 + flow * ((float(i) + offset) * 0.16667 - 0.5)).rgb;
+            for (int i = 0; i < 8; i++) {
+              col += texture2D(frame, uv0 + flow * ((float(i) + offset) * 0.125 - 0.5)).rgb;
             }
-            col /= 7.0;
+            col /= 9.0;
           }
-          // Subtle cinematic vignette.
-          col *= mix(1.0, 0.88, smoothstep(0.45, 0.85, dist));
           gl_FragColor = vec4(col, 1.0);
           #include <colorspace_fragment>
         }
@@ -178,9 +176,8 @@ postScene.add(
   )
 );
 
-// ---------- Shared Helpers & Procedural PBR Textures ----------
-const basicMat = color => new T.MeshBasicMaterial({ color });
-const stdMat = (color, metalness = 0, roughness = 0.77) =>
+// ---------- Shared Material & Geometry Helpers ----------
+const stdMat = (color, metalness = 0, roughness = 0.78) =>
   new T.MeshStandardMaterial({ color, metalness, roughness });
 
 const grp = (parent = scene) => {
@@ -226,7 +223,7 @@ function tube(g, m, a, b, r, r2 = r, seg = 10, cast = true) {
     cylCache.set(key, geo);
   }
   const o = addMesh(g, geo, m, va.addScaledVector(dir, 0.5).toArray(), cast, true);
-  o.scale.y = Math.max(0.001, len);
+  o.scale.y = max(0.001, len);
   o.quaternion.setFromUnitVectors(V(0, 1, 0), dir.normalize());
   return o;
 }
@@ -234,7 +231,7 @@ function tube(g, m, a, b, r, r2 = r, seg = 10, cast = true) {
 function wire(g, m, pts, r, cast = false) {
   return addMesh(
     g,
-    new T.TubeGeometry(new T.CatmullRomCurve3(pts.map(p => V(p[0], p[1], p[2]))), 18, r, 6, false),
+    new T.TubeGeometry(new T.CatmullRomCurve3(pts.map(p => V(p[0], p[1], p[2]))), 22, r, 7, false),
     m,
     [0, 0, 0],
     cast,
@@ -242,9 +239,7 @@ function wire(g, m, pts, r, cast = false) {
   );
 }
 
-// Safe geometry merger: converts indexed buffers to non-indexed and keeps only common attributes.
 function safeMerge(geos) {
-  if (!geos.length) return null;
   const list = geos.map(raw => {
     const g = raw.index ? raw.toNonIndexed() : raw.clone();
     if (!g.attributes.normal) g.computeVertexNormals();
@@ -261,22 +256,6 @@ function safeMerge(geos) {
   return mergeGeometries(list, false);
 }
 
-function batchGroup(g) {
-  const buckets = new Map();
-  for (const child of [...g.children]) {
-    if (!child.isMesh) continue;
-    child.updateMatrix();
-    const geom = child.geometry.clone().applyMatrix4(child.matrix);
-    if (!buckets.has(child.material)) buckets.set(child.material, []);
-    buckets.get(child.material).push(geom);
-    g.remove(child);
-  }
-  for (const [m, geos] of buckets) {
-    const merged = safeMerge(geos);
-    if (merged) addMesh(g, merged, m, [0, 0, 0], true, true);
-  }
-}
-
 function makeTexture(size, draw, srgb = false) {
   const cv = document.createElement('canvas');
   cv.width = cv.height = size;
@@ -288,7 +267,7 @@ function makeTexture(size, draw, srgb = false) {
   return t;
 }
 
-// 7-octave bilinear smoothstep organic soil/gravel/turf micro-detail texture.
+// Organic 7-octave turf/soil/limestone micro-detail texture with fine grass blade grain.
 const gritTex = makeTexture(512, (ctx, n) => {
   const pix = ctx.createImageData(n, n);
   const fields = [4, 8, 16, 32, 64, 128, 256].map(k => [
@@ -298,7 +277,7 @@ const gritTex = makeTexture(512, (ctx, n) => {
   for (let i = 0; i < n * n; i++) {
     const x = i % n;
     const y = (i / n) | 0;
-    let c = 204 + 86 * (rand() - 0.5);
+    let c = 216 + 64 * (rand() - 0.5);
     for (const [k, data] of fields) {
       const a = (x * k) / n;
       const b = (y * k) / n;
@@ -309,7 +288,7 @@ const gritTex = makeTexture(512, (ctx, n) => {
       const s0 = v * k;
       const s1 = ((v + 1) % k) * k;
       const j = (u + 1) % k;
-      c += mix(mix(data[s0 + u], data[s0 + j], f), mix(data[s1 + u], data[s1 + j], f), l) * 38;
+      c += mix(mix(data[s0 + u], data[s0 + j], f), mix(data[s1 + u], data[s1 + j], f), l) * 32;
     }
     const v8 = clamp(Math.round(c), 0, 255);
     const idx = i * 4;
@@ -319,45 +298,62 @@ const gritTex = makeTexture(512, (ctx, n) => {
     pix.data[idx + 3] = 255;
   }
   ctx.putImageData(pix, 0, 0);
+  // Subtle directional blade streaks so hills look velvety & lush past grass-blade fade.
+  ctx.lineWidth = 1.2;
   for (let i = 0; i < 4200; i++) {
-    ctx.fillStyle = rand() < 0.48 ? '#332d2655' : '#fff8e878';
-    ctx.fillRect(rand() * n, rand() * n, 1 + rand() * 3, 1 + rand() * 2);
+    const x = rand() * n;
+    const y = rand() * n;
+    const len = 3 + rand() * 8;
+    ctx.strokeStyle = rand() < 0.45 ? 'rgba(32,38,24,0.22)' : 'rgba(255,255,235,0.26)';
+    ctx.beginPath();
+    ctx.moveTo(x, y);
+    ctx.lineTo(x + (rand() - 0.5) * 3.5, y - len);
+    ctx.stroke();
   }
 });
 
-// Weathered North-Shore cedar plank texture (realistic wood grain, subtle gaps, sunlit bevels, bolt heads).
-const woodTex = makeTexture(
-  512,
+// Delicate painted European facade texture for instanced valley townhouses.
+const facadeTex = makeTexture(
+  128,
   (ctx, n) => {
-    ctx.fillStyle = '#5a4635';
+    ctx.fillStyle = '#f3ecdf';
     ctx.fillRect(0, 0, n, n);
-    const boards = 12;
-    const bh = n / boards;
-    for (let i = 0; i < boards; i++) {
-      const y0 = i * bh;
-      const shade = 0.78 + rand() * 0.3;
-      const r = Math.round(146 * shade);
-      const g = Math.round(118 * shade);
-      const b = Math.round(88 * shade);
-      ctx.fillStyle = `rgb(${r},${g},${b})`;
-      ctx.fillRect(0, y0 + 1.5, n, bh - 2.5);
-      // Soft top-edge highlight so sun catches individual planks.
-      ctx.fillStyle = 'rgba(232,208,176,0.22)';
-      ctx.fillRect(0, y0 + 1.5, n, 2);
-      // Organic wood grain fibers
-      for (let f = 0; f < 22; f++) {
-        ctx.fillStyle = rand() < 0.5 ? 'rgba(66,48,32,0.16)' : 'rgba(210,185,152,0.11)';
-        ctx.fillRect(0, y0 + 3 + rand() * (bh - 6), n, 1 + rand() * 1.8);
+    for (let r = 0; r < 4; r++) {
+      const y = 14 + r * 28;
+      for (let c = 0; c < 4; c++) {
+        const x = 12 + c * 29;
+        ctx.fillStyle = rand() < 0.35 ? '#576068' : '#444d56';
+        ctx.fillRect(x, y, 8, 11);
       }
-      // Subtle board joint seam
-      ctx.fillStyle = 'rgba(32,22,14,0.44)';
-      ctx.fillRect(0, y0, n, 2);
-      // Small weathered carriage bolts near ends
-      ctx.fillStyle = 'rgba(54,48,42,0.58)';
-      for (const bx of [22, n - 22]) {
+    }
+    ctx.fillStyle = 'rgba(138,124,102,0.14)';
+    ctx.fillRect(0, n - 14, n, 14);
+  },
+  true
+);
+
+// Gothic limestone arch & lancet window texture for cathedrals & basilicas.
+const cathedralTex = makeTexture(
+  128,
+  (ctx, n) => {
+    ctx.fillStyle = '#e7dcc4';
+    ctx.fillRect(0, 0, n, n);
+    ctx.strokeStyle = 'rgba(110,98,78,0.28)';
+    ctx.lineWidth = 2;
+    for (let x = 0; x <= n; x += 16) {
+      ctx.beginPath();
+      ctx.moveTo(x, 0);
+      ctx.lineTo(x, n);
+      ctx.stroke();
+    }
+    for (let r = 0; r < 3; r++) {
+      const y = 18 + r * 36;
+      for (let c = 0; c < 4; c++) {
+        const x = 12 + c * 30;
+        ctx.fillStyle = '#2d3740';
+        ctx.fillRect(x, y + 8, 12, 20);
         ctx.beginPath();
-        ctx.arc(bx, y0 + bh * 0.35, 2.5, 0, TAU);
-        ctx.arc(bx, y0 + bh * 0.68, 2.5, 0, TAU);
+        ctx.arc(x + 6, y + 8, 6, PI, 0);
         ctx.fill();
       }
     }
@@ -365,74 +361,114 @@ const woodTex = makeTexture(
   true
 );
 
-// Subtle weathered cedar lip strip with matte crimson & cream chevrons (NO neon glow!).
-const rampLipTex = makeTexture(
+// Seamless repeating European meadow & farmland countryside tile (zero hard disk edges).
+const valleyTex = makeTexture(
   512,
   (ctx, n) => {
-    ctx.fillStyle = '#8b2f24';
+    ctx.fillStyle = '#4c6b3b';
     ctx.fillRect(0, 0, n, n);
-    ctx.fillStyle = '#e6dfd0';
-    for (let x = -n; x < n * 2; x += 96) {
-      ctx.beginPath();
-      ctx.moveTo(x, n);
-      ctx.lineTo(x + 48, n);
-      ctx.lineTo(x + 128, 0);
-      ctx.lineTo(x + 80, 0);
-      ctx.closePath();
-      ctx.fill();
-    }
-    ctx.fillStyle = 'rgba(42,30,22,0.22)';
-    for (let i = 0; i < 80; i++) ctx.fillRect(rand() * n, rand() * n, rand() * 24, 2);
-  },
-  true
-);
-
-// Matte dark slate chevron sign texture (warm ochre chevron).
-const chevronTex = makeTexture(
-  192,
-  (ctx, n) => {
-    ctx.fillStyle = '#1f262b';
-    ctx.fillRect(0, 0, n, n);
-    ctx.strokeStyle = 'rgba(255,255,255,0.22)';
-    ctx.lineWidth = 8;
-    ctx.strokeRect(8, 8, n - 16, n - 16);
-    ctx.strokeStyle = '#e9b84a';
-    ctx.lineWidth = 28;
-    ctx.lineCap = 'square';
-    ctx.lineJoin = 'miter';
-    ctx.beginPath();
-    ctx.moveTo(52, 34);
-    ctx.lineTo(132, n / 2);
-    ctx.lineTo(52, n - 34);
-    ctx.stroke();
-  },
-  true
-);
-
-const finishTex = makeTexture(
-  256,
-  (ctx, n) => {
-    const cells = 8;
-    const sz = n / cells;
-    for (let r = 0; r < cells; r++) {
-      for (let c = 0; c < cells; c++) {
-        ctx.fillStyle = (r + c) % 2 === 0 ? '#eeeae0' : '#181e24';
-        ctx.fillRect(c * sz, r * sz, sz, sz);
+    const cols = ['#4c6b3b', '#5a7643', '#6c7c48', '#415c32', '#647442'];
+    for (let i = 0; i < 95; i++) {
+      const x = rand() * n;
+      const y = rand() * n;
+      const w = 44 + rand() * 110;
+      const h = 38 + rand() * 96;
+      const ang = (rand() - 0.5) * 0.45;
+      const col = cols[floor(rand() * cols.length)];
+      // Wrap across tile edges for seamless tiling.
+      for (const ox of [-n, 0, n]) {
+        for (const oy of [-n, 0, n]) {
+          if (x + ox + w < 0 || x + ox - w > n || y + oy + h < 0 || y + oy - h > n) continue;
+          ctx.save();
+          ctx.translate(x + ox, y + oy);
+          ctx.rotate(ang);
+          ctx.fillStyle = col;
+          ctx.fillRect(-w / 2, -h / 2, w, h);
+          ctx.strokeStyle = 'rgba(42,60,30,0.28)';
+          ctx.lineWidth = 2;
+          ctx.strokeRect(-w / 2, -h / 2, w, h);
+          ctx.restore();
+        }
       }
     }
+    ctx.strokeStyle = 'rgba(38,56,28,0.22)';
+    ctx.lineWidth = 1.5;
+    for (let i = 0; i < 160; i++) {
+      const x = rand() * n;
+      const y = rand() * n;
+      ctx.beginPath();
+      ctx.moveTo(x, y);
+      ctx.lineTo(x + (rand() - 0.5) * 34, y + (rand() - 0.5) * 28);
+      ctx.stroke();
+    }
   },
   true
 );
-finishTex.repeat.set(3, 0.5);
+valleyTex.wrapS = valleyTex.wrapT = T.RepeatWrapping;
+valleyTex.repeat.set(10, 10);
 
-// Soft radial billowing dust puff alpha sprite.
+// Alpha-feathered warm stone/cobble urban underlay beneath the 3D European houses.
+const cityUnderlayTex = makeTexture(
+  1024,
+  (ctx, n) => {
+    const half = n * 0.5;
+    ctx.clearRect(0, 0, n, n);
+    const baseGrad = ctx.createRadialGradient(half, half, n * 0.08, half, half, half);
+    baseGrad.addColorStop(0.0, 'rgba(164,154,136,0.92)');
+    baseGrad.addColorStop(0.48, 'rgba(164,154,136,0.82)');
+    baseGrad.addColorStop(0.76, 'rgba(164,154,136,0.38)');
+    baseGrad.addColorStop(1.0, 'rgba(164,154,136,0.0)');
+    ctx.fillStyle = baseGrad;
+    ctx.fillRect(0, 0, n, n);
+
+    // Subtle cobbled courtyards & soft avenue lines with radial alpha falloff.
+    for (let i = 0; i < 4200; i++) {
+      const a = rand() * TAU;
+      const f = Math.pow(rand(), 0.72);
+      const rr = f * half * 0.92;
+      const alpha = (1 - sm((f - 0.45) / 0.47)) * 0.34;
+      if (alpha < 0.01) continue;
+      const bx = half + cos(a) * rr;
+      const by = half + sin(a) * rr;
+      ctx.save();
+      ctx.translate(bx, by);
+      ctx.rotate(rand() * PI);
+      ctx.fillStyle = rand() < 0.5 ? `rgba(128,118,102,${alpha.toFixed(3)})` : `rgba(210,200,182,${alpha.toFixed(3)})`;
+      ctx.fillRect(-2.5, -1.8, 5 + rand() * 3, 3.5 + rand() * 2.5);
+      ctx.restore();
+    }
+    ctx.lineWidth = 1.6;
+    for (let k = 0; k < 22; k++) {
+      const ang = (k * PI) / 22 + rand() * 0.14;
+      const g = ctx.createLinearGradient(
+        half - cos(ang) * half * 0.88,
+        half - sin(ang) * half * 0.88,
+        half + cos(ang) * half * 0.88,
+        half + sin(ang) * half * 0.88
+      );
+      g.addColorStop(0.0, 'rgba(212,202,184,0.0)');
+      g.addColorStop(0.28, 'rgba(212,202,184,0.3)');
+      g.addColorStop(0.72, 'rgba(212,202,184,0.3)');
+      g.addColorStop(1.0, 'rgba(212,202,184,0.0)');
+      ctx.strokeStyle = g;
+      ctx.beginPath();
+      ctx.moveTo(half - cos(ang) * half * 0.88, half - sin(ang) * half * 0.88);
+      ctx.lineTo(half + cos(ang) * half * 0.88, half + sin(ang) * half * 0.88);
+      ctx.stroke();
+    }
+  },
+  true
+);
+cityUnderlayTex.wrapS = cityUnderlayTex.wrapT = T.ClampToEdgeWrapping;
+
+// Soft radial golden dust cloud sprite.
 const dustTex = makeTexture(
   64,
   (ctx, n) => {
     const grad = ctx.createRadialGradient(n / 2, n / 2, 2, n / 2, n / 2, n / 2);
-    grad.addColorStop(0, 'rgba(218, 198, 168, 0.92)');
-    grad.addColorStop(0.45, 'rgba(196, 173, 140, 0.45)');
-    grad.addColorStop(1, 'rgba(182, 158, 126, 0.0)');
+    grad.addColorStop(0, 'rgba(224, 198, 156, 0.88)');
+    grad.addColorStop(0.5, 'rgba(202, 174, 132, 0.42)');
+    grad.addColorStop(1, 'rgba(186, 158, 118, 0.0)');
     ctx.fillStyle = grad;
     ctx.fillRect(0, 0, n, n);
   },
@@ -440,182 +476,376 @@ const dustTex = makeTexture(
 );
 dustTex.wrapS = dustTex.wrapT = T.ClampToEdgeWrapping;
 
-// Feathered tire tread skid decal texture.
+// Feathered dirt tire skid track texture.
 const skidTex = makeTexture(
   64,
   (ctx, n) => {
     ctx.clearRect(0, 0, n, n);
     const g = ctx.createLinearGradient(0, 0, 0, n);
-    g.addColorStop(0, 'rgba(58,40,24,0)');
-    g.addColorStop(0.2, 'rgba(58,40,24,0.68)');
-    g.addColorStop(0.8, 'rgba(58,40,24,0.68)');
-    g.addColorStop(1, 'rgba(58,40,24,0)');
+    g.addColorStop(0, 'rgba(66,46,24,0)');
+    g.addColorStop(0.2, 'rgba(66,46,24,0.62)');
+    g.addColorStop(0.8, 'rgba(66,46,24,0.62)');
+    g.addColorStop(1, 'rgba(66,46,24,0)');
     ctx.fillStyle = g;
-    ctx.fillRect(14, 0, 36, n);
-    ctx.fillStyle = 'rgba(34,22,12,0.45)';
-    for (let y = 4; y < n; y += 10) {
-      ctx.fillRect(16, y, 12, 4);
-      ctx.fillRect(36, y + 4, 12, 4);
-    }
+    ctx.fillRect(16, 0, 32, n);
   },
   true
 );
 skidTex.wrapS = skidTex.wrapT = T.ClampToEdgeWrapping;
 
-function makeSignMat(text, bg, fg, sz = 160, w = 512, h = 512) {
-  const cv = document.createElement('canvas');
-  cv.width = w;
-  cv.height = h;
-  const ctx = cv.getContext('2d');
-  ctx.fillStyle = bg;
-  ctx.fillRect(0, 0, w, h);
-  ctx.font = `italic 900 ${sz}px Arial, sans-serif`;
-  ctx.fillStyle = fg;
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  ctx.fillText(text, w / 2, h / 2 + 6, w - 32);
-  const t = new T.CanvasTexture(cv);
-  t.colorSpace = T.SRGBColorSpace;
-  return new T.MeshBasicMaterial({ map: t, side: T.DoubleSide });
+// ---------- Real 3D European Valley City (Seamless Floor + 11,000 Houses + 28 Slender Landmarks) ----------
+{
+  // Huge seamless circular countryside floor fading cleanly into sky horizon.
+  const floorMesh = addMesh(
+    scene,
+    new T.CircleGeometry(6200, 64),
+    new T.MeshLambertMaterial({ map: valleyTex }),
+    [0, VALLEY_Y, 0],
+    false,
+    false
+  );
+  floorMesh.rotation.x = -PI / 2;
+
+  // Alpha-feathered urban cobble/plaza underlay under the dense 3D houses.
+  const cityFloor = addMesh(
+    scene,
+    new T.CircleGeometry(1450, 64),
+    new T.MeshLambertMaterial({ map: cityUnderlayTex, transparent: true, depthWrite: false }),
+    [0, VALLEY_Y + 0.35, 0],
+    false,
+    false
+  );
+  cityFloor.rotation.x = -PI / 2;
+
+  // Exact inner/outer clearance radii along the curved ridge & far-side cliff wall.
+  const thPlayStart = THETA_0 - 48 / ARC_R;
+  const thPlaySpan = (COURSE_LEN + 138) / ARC_R;
+  function cliffRadiiAt(ang) {
+    const d = (((ang - thPlayStart) % TAU) + TAU) % TAU;
+    if (d <= thPlaySpan) {
+      const s = -48 + d * ARC_R;
+      const rc = ridgeRadius(s);
+      const hw = ridgeHalfWidth(s) + 18;
+      return { innerMax: rc - hw, outerMin: rc + hw };
+    }
+    const rc = ARC_R - 10 + 24 * sin(ang * 5.0) + 14 * cos(ang * 11.0);
+    return { innerMax: rc - 24, outerMin: rc + 225 };
+  }
+
+  // Compact pitched-roof European townhouses densely packed inside basin & across outer plain.
+  const wallGeo = new T.BoxGeometry(1, 1, 1);
+  wallGeo.translate(0, 0.5, 0);
+  const roofGeo = new T.ConeGeometry(0.75, 0.58, 4);
+  roofGeo.rotateY(PI / 4);
+  roofGeo.scale(1.03, 1.0, 1.03);
+  roofGeo.translate(0, 1.29, 0);
+
+  const wallMat = new T.MeshLambertMaterial({ map: facadeTex });
+  const roofMat = new T.MeshLambertMaterial({ color: 0xffffff });
+
+  const HOUSE_COUNT = 11000;
+  const wallsInst = new T.InstancedMesh(wallGeo, wallMat, HOUSE_COUNT);
+  const roofsInst = new T.InstancedMesh(roofGeo, roofMat, HOUSE_COUNT);
+  const dummy = new T.Object3D();
+  const roofPalette = [
+    C(0xb0503b), // terracotta
+    C(0x9a4332), // brick red
+    C(0xc16948), // sunlit clay
+    C(0x4b5562), // dark slate
+    C(0x636e78), // weathered slate
+    C(0x8a5841), // umber tile
+    C(0xb96c4f), // warm sienna
+  ];
+  const wallPalette = [C(0xf5eee0), C(0xece2ce), C(0xe3d6be), C(0xdcd4c6), C(0xf2ead6)];
+
+  let placed = 0;
+  for (let i = 0; i < 5200 && placed < HOUSE_COUNT; i++) {
+    const ang = rand() * TAU;
+    const lim = cliffRadiiAt(ang);
+    const maxSpan = max(10, lim.innerMax - 22);
+    const r = 14 + sqrt(rand()) * maxSpan;
+    if (r > lim.innerMax - 8) continue;
+    dummy.position.set(r * cos(ang), VALLEY_Y, r * sin(ang));
+    dummy.rotation.set(0, rand() * PI, 0);
+    dummy.scale.set(10 + rand() * 10, 10 + rand() * 17, 11 + rand() * 12);
+    dummy.updateMatrix();
+    wallsInst.setMatrixAt(placed, dummy.matrix);
+    wallsInst.setColorAt(placed, wallPalette[floor(rand() * wallPalette.length)]);
+    roofsInst.setMatrixAt(placed, dummy.matrix);
+    roofsInst.setColorAt(placed, roofPalette[floor(rand() * roofPalette.length)]);
+    placed++;
+  }
+  while (placed < HOUSE_COUNT) {
+    const ang = THETA_0 - 0.55 + rand() * 5.2;
+    const lim = cliffRadiiAt(ang);
+    const r = lim.outerMin + 12 + Math.pow(rand(), 1.38) * 960;
+    dummy.position.set(r * cos(ang), VALLEY_Y, r * sin(ang));
+    dummy.rotation.set(0, rand() * PI, 0);
+    dummy.scale.set(10 + rand() * 10, 10 + rand() * 17, 11 + rand() * 12);
+    dummy.updateMatrix();
+    wallsInst.setMatrixAt(placed, dummy.matrix);
+    wallsInst.setColorAt(placed, wallPalette[floor(rand() * wallPalette.length)]);
+    roofsInst.setMatrixAt(placed, dummy.matrix);
+    roofsInst.setColorAt(placed, roofPalette[floor(rand() * roofPalette.length)]);
+    placed++;
+  }
+  wallsInst.count = placed;
+  roofsInst.count = placed;
+  scene.add(wallsInst, roofsInst);
+
+  // Monumental Gothic Spire Cathedrals (slender limestone + dark-slate needle spires).
+  const makeCathedralGeo = () => {
+    const stone = [];
+    const slate = [];
+    const addBox = (arr, x, y, z, sx, sy, sz) => {
+      const b = new T.BoxGeometry(sx, sy, sz);
+      b.translate(x, y, z);
+      arr.push(b);
+    };
+    const addSpire = (arr, x, y, z, r, h) => {
+      const c = new T.ConeGeometry(r, h, 8);
+      c.translate(x, y + h / 2, z);
+      arr.push(c);
+    };
+    addBox(stone, 0, 0.25, 0, 0.34, 0.5, 0.72);
+    addBox(stone, 0, 0.22, -0.05, 0.58, 0.44, 0.22);
+    for (const s of [-1, 1]) {
+      addBox(stone, s * 0.14, 0.38, 0.28, 0.12, 0.76, 0.12);
+      addSpire(slate, s * 0.14, 0.76, 0.28, 0.08, 0.36);
+    }
+    addSpire(slate, 0, 0.48, -0.05, 0.09, 0.64);
+    const nRoof = new T.ConeGeometry(0.24, 0.16, 4);
+    nRoof.rotateY(PI / 4);
+    nRoof.scale(1.0, 1.0, 2.2);
+    nRoof.translate(0, 0.57, 0);
+    slate.push(nRoof);
+    return { stone: safeMerge(stone), slate: safeMerge(slate) };
+  };
+
+  // Graceful Verdigris-Green Copper-Domed Basilicas.
+  const makeBasilicaGeo = () => {
+    const stone = [];
+    const dome = [];
+    const base = new T.BoxGeometry(0.62, 0.34, 0.62);
+    base.translate(0, 0.17, 0);
+    stone.push(base);
+    const drum = new T.CylinderGeometry(0.23, 0.25, 0.26, 16);
+    drum.translate(0, 0.47, 0);
+    stone.push(drum);
+    const cupola = new T.SphereGeometry(0.235, 16, 12, 0, TAU, 0, PI * 0.56);
+    cupola.scale(1, 1.25, 1);
+    cupola.translate(0, 0.58, 0);
+    dome.push(cupola);
+    const lantern = new T.CylinderGeometry(0.045, 0.055, 0.13, 8);
+    lantern.translate(0, 0.9, 0);
+    stone.push(lantern);
+    const fin = new T.ConeGeometry(0.042, 0.16, 8);
+    fin.translate(0, 1.04, 0);
+    dome.push(fin);
+    for (const sx of [-1, 1]) {
+      for (const sz of [-1, 1]) {
+        const t = new T.CylinderGeometry(0.042, 0.052, 0.55, 8);
+        t.translate(sx * 0.25, 0.275, sz * 0.25);
+        stone.push(t);
+        const cap = new T.ConeGeometry(0.055, 0.17, 8);
+        cap.translate(sx * 0.25, 0.635, sz * 0.25);
+        dome.push(cap);
+      }
+    }
+    return { stone: safeMerge(stone), dome: safeMerge(dome) };
+  };
+
+  const cathedralGeo = makeCathedralGeo();
+  const basilicaGeo = makeBasilicaGeo();
+  const cathStoneMat = new T.MeshLambertMaterial({ map: cathedralTex, color: 0xf4ebd6 });
+  const cathSlateMat = new T.MeshLambertMaterial({ color: 0x3b4852 });
+  const domeVerdigrisMat = new T.MeshLambertMaterial({ color: 0x679483 });
+
+  // 28 gracefully proportioned landmarks strictly spaced >= 115m apart & clear of cliff walls.
+  const landmarks = [];
+  const tryPlaceLandmark = (wx, wz, h, type) => {
+    for (const other of landmarks) {
+      if (Math.hypot(wx - other.wx, wz - other.wz) < 115) return false;
+    }
+    landmarks.push({ wx, wz, h, type });
+    return true;
+  };
+  let insideLandmarks = 0;
+  for (let attempt = 0; attempt < 900 && insideLandmarks < 10; attempt++) {
+    const ang = rand() * TAU;
+    const lim = cliffRadiiAt(ang);
+    const maxR = lim.innerMax - 52;
+    if (maxR < 55) continue;
+    const r = 42 + sqrt(rand()) * (maxR - 42);
+    const h = 98 + rand() * 34;
+    if (tryPlaceLandmark(r * cos(ang), r * sin(ang), h, insideLandmarks % 3 === 0 ? 'basilica' : 'cathedral')) {
+      insideLandmarks++;
+    }
+  }
+  let outerLandmarks = 0;
+  for (let attempt = 0; attempt < 1500 && outerLandmarks < 18; attempt++) {
+    const ang = THETA_0 - 0.55 + rand() * 5.2;
+    const lim = cliffRadiiAt(ang);
+    const r = lim.outerMin + 60 + rand() * 660;
+    const h = 104 + rand() * 42;
+    if (tryPlaceLandmark(r * cos(ang), r * sin(ang), h, outerLandmarks % 3 === 0 ? 'basilica' : 'cathedral')) {
+      outerLandmarks++;
+    }
+  }
+
+  const caths = landmarks.filter(l => l.type === 'cathedral');
+  const basis = landmarks.filter(l => l.type === 'basilica');
+
+  const csInst = new T.InstancedMesh(cathedralGeo.stone, cathStoneMat, caths.length);
+  const clInst = new T.InstancedMesh(cathedralGeo.slate, cathSlateMat, caths.length);
+  caths.forEach((l, i) => {
+    dummy.position.set(l.wx, VALLEY_Y, l.wz);
+    dummy.rotation.set(0, rand() * TAU, 0);
+    dummy.scale.set(l.h * 0.44, l.h, l.h * 0.44);
+    dummy.updateMatrix();
+    csInst.setMatrixAt(i, dummy.matrix);
+    clInst.setMatrixAt(i, dummy.matrix);
+  });
+  scene.add(csInst, clInst);
+
+  const bsInst = new T.InstancedMesh(basilicaGeo.stone, cathStoneMat, basis.length);
+  const bdInst = new T.InstancedMesh(basilicaGeo.dome, domeVerdigrisMat, basis.length);
+  basis.forEach((l, i) => {
+    dummy.position.set(l.wx, VALLEY_Y, l.wz);
+    dummy.rotation.set(0, rand() * TAU, 0);
+    dummy.scale.set(l.h * 0.5, l.h * 0.94, l.h * 0.5);
+    dummy.updateMatrix();
+    bsInst.setMatrixAt(i, dummy.matrix);
+    bdInst.setMatrixAt(i, dummy.matrix);
+  });
+  scene.add(bsInst, bdInst);
 }
 
-// ---------- High-Resolution Sculpted Ridge Terrain + Cliff-Fade Shader ----------
+// ---------- High-Res Curved Grassy Ridge + Striated Limestone Cliff Amphitheater ----------
 const terrainMat = new T.MeshStandardMaterial({
   map: gritTex,
   vertexColors: true,
   roughness: 0.96,
   metalness: 0.0,
   bumpMap: gritTex,
-  bumpScale: 0.075,
+  bumpScale: 0.06,
   side: T.DoubleSide,
 });
-terrainMat.transparent = true;
-terrainMat.forceSinglePass = true;
-terrainMat.depthWrite = true;
-terrainMat.onBeforeCompile = shader => {
-  shader.vertexShader =
-    'attribute float fade; varying float cliffFade;\n' +
-    shader.vertexShader.replace(
-      '#include <begin_vertex>',
-      '#include <begin_vertex>\ncliffFade = fade;'
-    );
-  shader.fragmentShader =
-    'varying float cliffFade;\n' +
-    shader.fragmentShader.replace(
-      '#include <opaque_fragment>',
-      'diffuseColor.a *= cliffFade * (1.0 - smoothstep(185.0, 355.0, length(vViewPosition)));\n#include <opaque_fragment>'
-    );
-};
 
-const LAT_HALF = [
-  0.5, 1.0, 1.5, 2.0, 2.55, 3.15, 3.8, 4.5, 5.3, 6.2, 7.2, 8.3, 9.5, 10.8, 12.2, 13.8, 15.5,
-  17.5, 20, 23, 27, 31, 36, 42, 48,
+const CLIFF_D = [16.0, 10.5, 6.2, 3.2, 1.4, 0.35];
+const RIDGE_U = [
+  -1.0, -0.985, -0.94, -0.84, -0.7, -0.54, -0.38, -0.24, -0.13, -0.05, 0,
+  0.05, 0.13, 0.24, 0.38, 0.54, 0.7, 0.84, 0.94, 0.985, 1.0,
 ];
-const LAT_SAMPLES = [...LAT_HALF.slice().reverse().map(v => -v), 0, ...LAT_HALF];
 
-const cDirt = C(0x8e6f4c);
-const cRut = C(0x5f462b);
-const cDust = C(0xb2956d);
-const cGrassDark = C(0x32581a);
-const cGrassWarm = C(0x9eb83e);
-const cVerge = C(0x697635);
-const cCliffDark = C(0x4b514a);
-const cCliffLight = C(0xa69d8c);
+const cGrassDeep = C(0x285610);
+const cGrassMid = C(0x4e8619);
+const cGrassSun = C(0x90ba2e);
+const cGrassLip = C(0xb2cc42);
+const cDirt = C(0xb28c53);
+const cRut = C(0x7c5a2c);
+const cDust = C(0xd2b47c);
+const cCliffTan = C(0xdcd0b6);
+const cCliffOchre = C(0xb9a88b);
+const cCliffDark = C(0x7b7263);
 const tmpCol = new T.Color();
 const tmpCol2 = new T.Color();
 
-const terrainChunks = [];
-const CHUNK_LEN = 64;
-const STEP_S = 0.65;
-
-function buildTerrainChunk(sStart, len) {
-  const rows = Math.round(len / STEP_S);
-  const cols = LAT_SAMPLES.length;
+// Single seamless continuous ridge + cliff amphitheater mesh (zero chunk seams, 1 draw call).
+{
+  const sStart = -48;
+  const sEnd = COURSE_LEN + 90;
+  const STEP_S = 2.0;
+  const rows = Math.round((sEnd - sStart) / STEP_S);
+  const cols = CLIFF_D.length * 2 + RIDGE_U.length;
   const pos = [];
   const col = [];
   const uvs = [];
-  const fade = [];
   const idx = [];
 
   for (let i = 0; i <= rows; i++) {
-    const s = sStart + (i / rows) * len;
-    const thw = trailHalfWidth(s);
+    const s = sStart + (i / rows) * (sEnd - sStart);
     const rhw = ridgeHalfWidth(s);
-    const curv = abs(trailD2xDs2(s));
-    const bY = baseY(s);
+    const pOff = pathOffset(s);
+    const phw = pathHalfWidth(s);
+    const tp = trailPos(s);
+
+    const lats = [];
+    for (let k = 0; k < CLIFF_D.length; k++) lats.push(-(rhw + CLIFF_D[k]));
+    for (let k = 0; k < RIDGE_U.length; k++) lats.push(rhw * RIDGE_U[k]);
+    for (let k = CLIFF_D.length - 1; k >= 0; k--) lats.push(rhw + CLIFF_D[k]);
 
     for (let j = 0; j < cols; j++) {
-      const lat = LAT_SAMPLES[j];
-      const a = abs(lat);
+      const lat = lats[j];
       const w = trailToWorld(s, lat);
       let wx = w.wx;
-      const wz = w.wz;
+      let wz = w.wz;
       const y = terrainYFromTrail(s, lat);
-      const dropY = max(0, bY - y);
+      const drop = max(0, abs(lat) - rhw);
 
-      // Jagged craggy cliff wall displacement past ridge edge.
-      if (a > rhw + 0.8 && dropY > 4) {
-        wx +=
+      // Gentle radial limestone cliff ribs ONLY on the plunging vertical face (no upward spikes).
+      if (drop > 0.8 && y > VALLEY_Y + 4 && abs(lat) > 0.5) {
+        const crag =
           Math.sign(lat) *
-          min(3.5, dropY * 0.09) *
-          (0.45 * sin(s * 0.45 + y * 0.06) + 0.35 * sin(s * 1.35) + 0.2 * cos(s * 0.21 + y * 0.28));
+          min(2.6, (drop - 0.8) * 0.22) *
+          (0.6 * sin(s * 0.34 + y * 0.025) + 0.4 * cos(s * 0.82));
+        const rx = (w.wx - tp.wx) / lat;
+        const rz = (w.wz - tp.wz) / lat;
+        wx += rx * crag;
+        wz += rz * crag;
       }
 
       pos.push(wx, y, wz);
-      uvs.push((lat + Math.sign(lat) * 0.68 * max(0, dropY - 3)) * 0.23, s * 0.23);
-      fade.push(1 - sm((dropY - 22) / 110));
+      uvs.push(lat * 0.28, s * 0.28);
 
-      // Organic noise-modulated trail edge so dirt blends naturally into meadow grass.
-      const edgeNoise = 0.48 * sin(s * 0.34 + lat * 1.3) + 0.24 * cos(s * 0.78 - lat * 0.85);
-      const dirtFactor = 1 - sm((a - (thw - 0.55 + edgeNoise * 0.45)) / 1.55);
-      const cliffFactor = sm((a - (rhw + 0.1 + edgeNoise * 0.9)) / 2.6);
-
-      // Lush sunlit alpine meadow base.
-      const meadowT = clamp(
-        0.46 + 0.22 * sin(s * 0.26 + lat) + 0.18 * cos(0.85 * lat - s * 0.21) + 0.16 * rand(),
+      // Rich emerald-to-lime sunlit alpine meadow grass (deterministic, zero noise sparkles).
+      const gNoise = clamp(
+        0.5 +
+          0.22 * sin(s * 0.14 + lat * 0.3) +
+          0.2 * cos(lat * 0.58 - s * 0.09) +
+          0.04 * sin(s * 1.7 + lat * 2.1),
         0,
         1
       );
-      tmpCol.copy(cGrassDark).lerp(cGrassWarm, meadowT);
-      tmpCol.multiplyScalar(0.88 + 0.14 * sin(s * 0.14 + lat * 0.18));
+      tmpCol.copy(cGrassDeep).lerp(cGrassMid, clamp(gNoise * 1.15, 0, 1));
+      tmpCol.lerp(cGrassSun, sm((gNoise - 0.36) / 0.56) * 0.82);
+      const lip = sm(1 - abs(abs(lat) - (rhw - 0.6)) / 1.4);
+      tmpCol.lerp(cGrassLip, lip * 0.3);
 
-      // Worn olive verge hugging trail shoulder.
-      const verge = sm(1 - abs(a - (thw + 0.15)) / 1.4);
-      tmpCol.lerp(cVerge, verge * 0.48);
-
-      // Warm earthen dirt trail with meandering twin tire ruts & sunlit berm crown.
-      if (dirtFactor > 0.001) {
-        const rutCenter = 0.68 + 0.18 * sin(s * 0.07);
-        const rut =
-          Math.exp(-Math.pow((a - rutCenter) / 0.46, 2)) +
-          0.55 * Math.exp(-Math.pow((a - 2.0) / 0.58, 2)) * (curv > 0.008 ? 1 : 0.25);
-        const centerDust = Math.exp(-Math.pow(lat / 0.42, 2));
+      // Razor-narrow organic sandy-ochre dirt singletrack (wider on carved corners).
+      const dPath = abs(lat - pOff);
+      const edgeN = 0.14 * sin(s * 0.52 + lat * 1.6) + 0.08 * cos(s * 1.2);
+      const dirtAmt = 1 - sm((dPath - (phw - 0.16 + edgeN * 0.24)) / 0.38);
+      if (dirtAmt > 0.001) {
+        const rut = Math.exp(-Math.pow((dPath - phw * 0.45) / 0.16, 2));
+        const dustCrown = Math.exp(-Math.pow(dPath / 0.16, 2));
         tmpCol2
           .copy(cDirt)
-          .lerp(cDust, centerDust * 0.38 + (curv > 0.01 ? sm((a - 1.5) / 2.0) * 0.28 : 0))
-          .lerp(cRut, clamp(rut * 0.58, 0, 0.72));
-        tmpCol.lerp(tmpCol2, dirtFactor);
+          .lerp(cDust, dustCrown * 0.46)
+          .lerp(cRut, rut * 0.42);
+        tmpCol.lerp(tmpCol2, dirtAmt);
       }
 
-      // Cool slate-granite cliff strata past the ridge lip.
-      if (cliffFactor > 0.001) {
-        const strata = clamp(0.32 + 0.26 * sin(y * 0.75 + s * 0.09) + 0.34 * rand(), 0, 1);
-        tmpCol2.copy(cCliffDark).lerp(cCliffLight, strata);
-        tmpCol2.multiplyScalar(0.78 + 0.18 * sin(y * 0.48) + 0.1 * cos(y * 1.65));
-        tmpCol.lerp(tmpCol2, cliffFactor);
-      }
-
-      // Deep shaded gully beneath the canyon timber bridge.
-      if (s > 1012 && s < 1068) {
-        const gt = Math.sin((PI * (s - 1012)) / 56);
-        tmpCol.multiplyScalar(1 - 0.28 * gt * gt);
+      // Crisp grass lip at ±rhw transitioning immediately into 100% warm striated limestone!
+      const cliffAmt = sm((abs(lat) - (rhw + 0.02)) / 0.28);
+      if (cliffAmt > 0.001) {
+        const vRib = clamp(
+          0.5 + 0.24 * sin(s * 0.21) + 0.2 * sin(s * 0.61 + 1.3) + 0.16 * cos(s * 1.28 + y * 0.028),
+          0,
+          1
+        );
+        const hBand = 0.5 + 0.5 * sin(y * 0.14 + s * 0.045);
+        tmpCol2
+          .copy(cCliffDark)
+          .lerp(cCliffOchre, clamp(hBand * 0.6 + 0.4 * vRib, 0, 1))
+          .lerp(cCliffTan, clamp(vRib * 0.86 + 0.14 * hBand, 0, 1));
+        tmpCol.lerp(tmpCol2, cliffAmt);
       }
 
       col.push(tmpCol.r, tmpCol.g, tmpCol.b);
-
       if (i > 0 && j > 0) {
-        const l = i * cols + j;
-        idx.push(l - cols - 1, l - cols, l, l - cols - 1, l, l - 1);
+        const k = i * cols + j;
+        idx.push(k - cols - 1, k - cols, k, k - cols - 1, k, k - 1);
       }
     }
   }
@@ -624,22 +854,68 @@ function buildTerrainChunk(sStart, len) {
   g.setAttribute('position', new T.Float32BufferAttribute(pos, 3));
   g.setAttribute('color', new T.Float32BufferAttribute(col, 3));
   g.setAttribute('uv', new T.Float32BufferAttribute(uvs, 2));
-  g.setAttribute('fade', new T.Float32BufferAttribute(fade, 1));
   g.setIndex(idx);
   g.computeVertexNormals();
-
-  const m = addMesh(scene, g, terrainMat, [0, 0, 0], false, true);
-  m.renderOrder = 0;
-  terrainChunks.push({ midS: sStart + len * 0.5, mesh: m });
+  addMesh(scene, g, terrainMat, [0, 0, 0], false, true);
 }
 
-for (let s = -40; s < COURSE_LEN + 100; s += CHUNK_LEN) {
-  buildTerrainChunk(s, CHUNK_LEN);
+// Grand far-side curved limestone cliff amphitheater wall closing the ~360° basin seamlessly!
+{
+  const segs = 120;
+  const thStart = THETA_0 + (COURSE_LEN + 90) / ARC_R;
+  const thEnd = THETA_0 - 48 / ARC_R + TAU;
+  const startY = baseY(-48);
+  const endY = baseY(COURSE_LEN + 90);
+  const pos = [];
+  const col = [];
+  const uvs = [];
+  const idx = [];
+  const rows = 5;
+  for (let i = 0; i <= segs; i++) {
+    const f = i / segs;
+    const th = mix(thStart, thEnd, f);
+    const rBase = ARC_R - 10 + 24 * sin(th * 5.0) + 14 * cos(th * 11.0);
+    const topY = mix(endY, startY, f) + sin(f * PI) * (-18 + 20 * sin(th * 4.0) + 10 * cos(th * 9.0));
+    const sEquiv = th * ARC_R;
+    for (let j = 0; j < rows; j++) {
+      const rr = [rBase - 12, rBase, rBase + 16, rBase + 85, rBase + 220][j];
+      const yy = [VALLEY_Y, topY, topY + 10, topY + 5, VALLEY_Y][j];
+      pos.push(rr * cos(th), yy, rr * sin(th));
+      uvs.push(rr * 0.03, th * 24);
+      if (j <= 1) {
+        const vRib = clamp(
+          0.5 +
+            0.24 * sin(sEquiv * 0.21) +
+            0.2 * sin(sEquiv * 0.61 + 1.3) +
+            0.16 * cos(sEquiv * 1.28 + yy * 0.028),
+          0,
+          1
+        );
+        const hBand = 0.5 + 0.5 * sin(yy * 0.14 + sEquiv * 0.045);
+        tmpCol
+          .copy(cCliffDark)
+          .lerp(cCliffOchre, clamp(hBand * 0.6 + 0.4 * vRib, 0, 1))
+          .lerp(cCliffTan, clamp(vRib * 0.86 + 0.14 * hBand, 0, 1));
+      } else {
+        tmpCol.copy(cGrassDeep).lerp(cGrassMid, 0.68).lerp(cGrassSun, j === 2 ? 0.52 : 0.16);
+      }
+      col.push(tmpCol.r, tmpCol.g, tmpCol.b);
+      if (i > 0 && j > 0) {
+        const k = i * rows + j;
+        idx.push(k - rows - 1, k - rows, k, k - rows - 1, k, k - 1);
+      }
+    }
+  }
+  const g = new T.BufferGeometry();
+  g.setAttribute('position', new T.Float32BufferAttribute(pos, 3));
+  g.setAttribute('color', new T.Float32BufferAttribute(col, 3));
+  g.setAttribute('uv', new T.Float32BufferAttribute(uvs, 2));
+  g.setIndex(idx);
+  g.computeVertexNormals();
+  addMesh(scene, g, terrainMat, [0, 0, 0], false, false);
 }
 
-// (Removed flat flankMat sheets so the city skyline and snowy mountain range stay seamless.)
-
-// ---------- Lush Wind-Blown Curved Multi-Blade Alpine Grass & Wildflowers ----------
+// ---------- Dense Silky Waving Grass Blades (Excluding Narrow Dirt Singletrack & Cliff Lips!) ----------
 const breeze = { value: 0 };
 const grassMat = new T.MeshLambertMaterial({ vertexColors: true, side: T.DoubleSide });
 grassMat.onBeforeCompile = sh => {
@@ -650,9 +926,9 @@ grassMat.onBeforeCompile = sh => {
       '#include <begin_vertex>',
       `#include <begin_vertex>
       vec3 root = instanceMatrix[3].xyz;
-      float gust = sin(breeze * 1.9 + root.x * 1.3 + root.z * 0.75) + 0.35 * sin(root.z * 3.1 - breeze * 2.8);
-      transformed.x += position.y * position.y * 0.13 * gust;
-      transformed.y *= 1.0 - smoothstep(38.0, 68.0, distance(cameraPosition, root));`
+      float gust = sin(breeze * 2.1 + root.x * 1.1 + root.z * 0.85) + 0.35 * sin(root.z * 2.7 - breeze * 2.9);
+      transformed.x += position.y * position.y * 0.12 * gust;
+      transformed.y *= 1.0 - smoothstep(52.0, 92.0, distance(cameraPosition, root));`
     );
   sh.fragmentShader = sh.fragmentShader.replace(
     '#include <normal_fragment_begin>',
@@ -660,63 +936,41 @@ grassMat.onBeforeCompile = sh => {
   );
 };
 
-function makeGrassTuft(withFlowers) {
+function makeGrassTuft(withSpeck) {
   const P = [];
   const K = [];
   const F = [];
-  const bladeCount = withFlowers ? 8 : 10;
-  for (let i = 0; i < bladeCount; i++) {
+  for (let i = 0; i < 18; i++) {
     const a = rand() * TAU;
     const b = rand() * TAU;
     const q = P.length / 3;
-    const r = 0.145 * sqrt(rand());
-    const h = 0.48 + 0.54 * rand();
-    const w = 0.008 + 0.01 * rand();
-    const shade = 0.58 + 0.5 * rand();
+    const r = 0.28 * sqrt(rand());
+    const h = 0.32 + 0.42 * rand();
+    const w = 0.0065 + 0.0065 * rand();
+    const shade = 0.7 + 0.42 * rand();
     for (const [t, k] of [
       [0, -1],
       [0, 1],
-      [0.58, -0.66],
-      [0.58, 0.66],
+      [0.58, -0.62],
+      [0.58, 0.62],
       [1, 0],
     ]) {
-      const l = r + 0.12 * t * t;
-      P.push(l * cos(a) + w * k * cos(b), h * t - 0.09, l * sin(a) + w * k * sin(b));
-      const f = (0.22 + 1.16 * t) * shade;
-      K.push(f * (0.74 + 0.42 * t), f, f * (0.52 + 0.5 * t));
+      const l = r + 0.11 * t * t;
+      P.push(l * cos(a) + w * k * cos(b), h * t - 0.08, l * sin(a) + w * k * sin(b));
+      const f = (0.3 + 0.98 * t) * shade;
+      K.push(f * (0.74 + 0.34 * t), f * 1.12, f * (0.32 + 0.36 * t));
     }
     F.push(q, q + 1, q + 2, q + 1, q + 3, q + 2, q + 2, q + 3, q + 4);
   }
-  if (withFlowers) {
-    for (let n = 0; n < 3; n++) {
-      const x = rand() * 0.28 - 0.14;
-      const z = rand() * 0.28 - 0.14;
-      const y = 0.85 + rand() * 0.4;
-      const isButtercup = n % 2 === 0;
-      const pr = isButtercup ? 0.98 : 0.96;
-      const pg = isButtercup ? 0.82 : 0.95;
-      const pb = isButtercup ? 0.22 : 0.89;
+  if (withSpeck) {
+    for (let n = 0; n < 2; n++) {
+      const x = rand() * 0.32 - 0.16;
+      const z = rand() * 0.32 - 0.16;
+      const y = 0.56 + rand() * 0.28;
       const q = P.length / 3;
-      P.push(x - 0.008, 0, z, x + 0.008, 0, z, x, y, z);
-      K.push(0.28, 0.42, 0.22, 0.28, 0.42, 0.22, 0.65, 0.78, 0.42);
+      P.push(x - 0.018, y, z, x + 0.018, y, z, x, y + 0.036, z);
+      K.push(1.0, 0.99, 0.94, 1.0, 0.99, 0.94, 1.0, 0.98, 0.9);
       F.push(q, q + 1, q + 2);
-      for (let j = 0; j < 6; j++) {
-        const u = (j * TAU) / 6;
-        const m = P.length / 3;
-        P.push(
-          x,
-          y,
-          z,
-          x + 0.042 * cos(u),
-          y + 0.072,
-          z + 0.042 * sin(u),
-          x + 0.042 * cos(u + 0.95),
-          y + 0.052,
-          z + 0.042 * sin(u + 0.95)
-        );
-        K.push(1.0, 0.86, 0.25, pr, pg, pb, pr * 0.94, pg * 0.94, pb * 0.94);
-        F.push(m, m + 1, m + 2);
-      }
     }
   }
   const g = new T.BufferGeometry();
@@ -732,772 +986,208 @@ const grassTufts = [makeGrassTuft(false), makeGrassTuft(true)];
 const grassPatches = [];
 {
   const dummy = new T.Object3D();
-  const cA = C(0x456e20);
-  const cB = C(0xc2c94f);
+  const gA = C(0x4b851b);
+  const gB = C(0xb4d23c);
   const PATCH_LEN = 32;
   for (let s0 = -16; s0 < COURSE_LEN + 48; s0 += PATCH_LEN) {
-    const plainInst = new T.InstancedMesh(grassTufts[0], grassMat, 1650);
-    const flowerInst = new T.InstancedMesh(grassTufts[1], grassMat, 280);
+    const plainInst = new T.InstancedMesh(grassTufts[0], grassMat, 2500);
+    const speckInst = new T.InstancedMesh(grassTufts[1], grassMat, 260);
     plainInst.count = 0;
-    flowerInst.count = 0;
+    speckInst.count = 0;
     plainInst.receiveShadow = true;
-    flowerInst.receiveShadow = true;
+    speckInst.receiveShadow = true;
     plainInst.frustumCulled = false;
-    flowerInst.frustumCulled = false;
+    speckInst.frustumCulled = false;
 
-    for (let i = 0; i < 1650; i++) {
+    for (let i = 0; i < 2500; i++) {
       const s = s0 + rand() * PATCH_LEN;
-      if (s > 1011 && s < 1069) continue;
-      const thw = trailHalfWidth(s);
       const rhw = ridgeHalfWidth(s);
-      const side = rand() < 0.5 ? -1 : 1;
-      const onPadBand = s < 7.2 && s > -3.8;
-      // 48% hug the trail shoulder so blades lean organically over the dirt edge.
-      const lat = onPadBand
-        ? side * (4.05 + rand() * 8.5)
-        : rand() < 0.48
-          ? side * (thw - 0.18 + rand() * 2.8)
-          : side * (thw + 2.1 + rand() * max(1.0, rhw - thw - 2.6));
-      if (onPadBand && abs(lat) < 4.0) continue;
+      const pOff = pathOffset(s);
+      const phw = pathHalfWidth(s);
+      // Stay safely inside cliff lip so zero blades ever float off edge.
+      const lat = (rand() - 0.5) * 2 * (rhw - 0.72);
+      if (abs(lat - pOff) < phw + 0.04) continue;
       const { wx, wz } = trailToWorld(s, lat);
       const y = terrainYFromTrail(s, lat);
-      const h = (0.22 + 0.24 * rand()) * (0.86 + 0.28 * sin(lat * 1.9 + s * 0.65));
-      const isFlower = rand() < 0.16 && flowerInst.count < 280;
-      const target = isFlower ? flowerInst : plainInst;
+      const h = (0.3 + 0.34 * rand()) * (0.86 + 0.22 * sin(lat * 1.4 + s * 0.55));
+      const target = rand() < 0.09 && speckInst.count < 260 ? speckInst : plainInst;
       if (target.count >= target.instanceMatrix.count) continue;
-
       dummy.position.set(wx, y, wz);
       dummy.rotation.set(0, rand() * TAU, 0);
-      dummy.scale.set(0.95 + rand() * 0.35, h, 0.95 + rand() * 0.35);
+      dummy.scale.set(1.0 + rand() * 0.42, h, 1.0 + rand() * 0.42);
       dummy.updateMatrix();
       target.setMatrixAt(target.count, dummy.matrix);
-      target.setColorAt(
-        target.count,
-        tmpCol.copy(cA).lerp(cB, clamp(0.32 + 0.28 * sin(s * 0.28 + lat) + 0.4 * rand(), 0, 1))
-      );
+      target.setColorAt(target.count, tmpCol.copy(gA).lerp(gB, clamp(0.24 + 0.4 * rand() + 0.24 * sin(s * 0.18), 0, 1)));
       target.count++;
     }
-    scene.add(plainInst, flowerInst);
+    scene.add(plainInst, speckInst);
     grassPatches.push({ midS: s0 + PATCH_LEN * 0.5, mesh: plainInst });
-    grassPatches.push({ midS: s0 + PATCH_LEN * 0.5, mesh: flowerInst });
+    grassPatches.push({ midS: s0 + PATCH_LEN * 0.5, mesh: speckInst });
   }
 }
 
-// ---------- High-Craft Natural World Props (North-Shore Wood, Pine-Needle Spruce, Mossy Granite) ----------
-const cedarMat = new T.MeshStandardMaterial({
-  map: woodTex,
-  bumpMap: woodTex,
-  bumpScale: 0.045,
-  roughness: 0.9,
-  metalness: 0.02,
-});
-const cedarLogMat = stdMat(0x523e2d, 0.0, 0.94);
-const rampLipMat = new T.MeshStandardMaterial({
-  map: rampLipTex,
-  roughness: 0.72,
-  metalness: 0.04,
-});
-const chevronMat = new T.MeshStandardMaterial({ map: chevronTex, roughness: 0.62 });
-const finishMat = new T.MeshStandardMaterial({
-  map: finishTex,
-  roughness: 0.6,
-  side: T.DoubleSide,
-});
-const steelMat = stdMat(0x283037, 0.5, 0.48);
-
-// Natural flush trailhead start pad (unobstructed golden-hour skyline & clean left margin for title!).
+// ---------- Clustered Bright-Lime Shrubs, Embedded Limestone Rocks & Fixed Cheering Spectators ----------
 {
-  const g = grp();
-  box(g, cedarMat, [0, -0.06, -1.8], [7.6, 0.14, 10.6], false);
-  for (const side of [-1, 1]) {
-    tube(g, cedarLogMat, [side * 3.85, 0.08, 3.5], [side * 3.85, 0.08, -7.1], 0.11, 0.1, 8);
-  }
-  // Trailhead marker post placed cleanly right of the rider silhouette.
-  tube(g, cedarLogMat, [4.65, -0.3, -3.8], [4.65, 1.5, -3.8], 0.085, 0.075, 8);
-  const trailSign = box(g, makeSignMat('RIDGE TRAIL  1.6 KM', '#1f262b', '#f2e8d4', 52, 512, 160), [4.05, 1.24, -3.8], [1.28, 0.34, 0.06]);
-  trailSign.rotation.y = -0.22;
-  // Soft weathered chalk start strip on deck.
-  const line = box(g, new T.MeshBasicMaterial({ color: 0xe8e0cf, transparent: true, opacity: 0.45 }), [0, 0.025, 0], [7.3, 0.015, 0.18], false);
-  void line;
-}
-
-// Weathered North-Shore wooden jump ramps with trestle struts & matte lip stripes.
-function buildRampMesh(r) {
-  const g = grp();
-  const segs = 12;
-  const pos = [];
-  const uvs = [];
-  const idx = [];
-
-  for (let i = 0; i <= segs; i++) {
-    const t = i / segs;
-    const s = mix(r.s0, r.s1, t);
-    const topY = rampHeightAt(r, s);
-    const wL = trailToWorld(s, r.lat - r.halfW);
-    const wR = trailToWorld(s, r.lat + r.halfW);
-    pos.push(wL.wx, topY + 0.02, wL.wz, wR.wx, topY + 0.02, wR.wz);
-    uvs.push(0, t * 2.8, 1, t * 2.8);
-    if (i > 0) {
-      const k = i * 2;
-      idx.push(k - 2, k - 1, k + 1, k - 2, k + 1, k);
-    }
-  }
-  const deckGeo = new T.BufferGeometry();
-  deckGeo.setAttribute('position', new T.Float32BufferAttribute(pos, 3));
-  deckGeo.setAttribute('uv', new T.Float32BufferAttribute(uvs, 2));
-  deckGeo.setIndex(idx);
-  deckGeo.computeVertexNormals();
-  addMesh(g, deckGeo, cedarMat, [0, 0, 0], true, true);
-
-  // Rough-hewn side log stringers + vertical timber A-frame trestle legs.
-  for (const side of [-1, 1]) {
-    for (let i = 0; i < segs; i++) {
-      const sA = mix(r.s0, r.s1, i / segs);
-      const sB = mix(r.s0, r.s1, (i + 1) / segs);
-      const wA = trailToWorld(sA, r.lat + side * r.halfW);
-      const wB = trailToWorld(sB, r.lat + side * r.halfW);
-      const yA = rampHeightAt(r, sA);
-      const yB = rampHeightAt(r, sB);
-      tube(g, cedarLogMat, [wA.wx, yA - 0.1, wA.wz], [wB.wx, yB - 0.1, wB.wz], 0.11, 0.11, 7);
-    }
-    for (const frac of [0.38, 0.68, 0.96]) {
-      const sL = mix(r.s0, r.s1, frac);
-      const wL = trailToWorld(sL, r.lat + side * (r.halfW - 0.12));
-      const yTop = rampHeightAt(r, sL) - 0.08;
-      const yBot = terrainYFromTrail(sL, r.lat + side * (r.halfW - 0.12)) - 0.6;
-      tube(g, cedarLogMat, [wL.wx, yBot, wL.wz], [wL.wx, yTop, wL.wz], 0.12, 0.1, 7);
-    }
-    // Cross-brace on the rear lip
-    const wLip = trailToWorld(r.s1 - 0.35, r.lat + side * (r.halfW - 0.12));
-    const wMid = trailToWorld(r.s1 - 0.35, r.lat);
-    const yLipTop = rampHeightAt(r, r.s1 - 0.35) - 0.12;
-    const yLipBot = terrainYFromTrail(r.s1 - 0.35, r.lat) - 0.3;
-    tube(g, cedarLogMat, [wMid.wx, yLipBot, wMid.wz], [wLip.wx, yLipTop - 0.2, wLip.wz], 0.075, 0.075, 6);
-  }
-  // Matte chevron takeoff lip board + subtle wooden pennant stakes.
-  const lipC = trailToWorld(r.s1 - 0.48, r.lat);
-  const strip = box(g, rampLipMat, [lipC.wx, rampHeightAt(r, r.s1 - 0.48) + 0.035, lipC.wz], [r.halfW * 2.02, 0.06, 0.92], false);
-  strip.rotation.y = trailYaw(r.s1);
-  for (const side of [-1, 1]) {
-    const fw = trailToWorld(r.s1 - 0.12, r.lat + side * (r.halfW + 0.15));
-    const fy = rampHeightAt(r, r.s1 - 0.12);
-    tube(g, cedarLogMat, [fw.wx, fy - 0.2, fw.wz], [fw.wx, fy + 1.15, fw.wz], 0.035, 0.03, 6);
-    const flag = addMesh(g, new T.PlaneGeometry(0.42, 0.24), stdMat(0xb63d2d, 0, 0.9), [fw.wx + side * 0.2, fy + 1.0, fw.wz], false, false);
-    flag.material.side = T.DoubleSide;
-  }
-}
-for (const r of RAMPS) buildRampMesh(r);
-
-// Rustic Timber Canyon Bridge (s = 1016..1064).
-{
-  const g = grp();
-  const segs = 28;
-  const pos = [];
-  const uvs = [];
-  const idx = [];
-  for (let i = 0; i <= segs; i++) {
-    const t = i / segs;
-    const s = mix(BRIDGE.s0 - 1, BRIDGE.s1 + 1, t);
-    const y = bridgeDeckY(s);
-    const wL = trailToWorld(s, -BRIDGE.halfW);
-    const wR = trailToWorld(s, BRIDGE.halfW);
-    pos.push(wL.wx, y, wL.wz, wR.wx, y, wR.wz);
-    uvs.push(0, t * 15, 1, t * 15);
-    if (i > 0) {
-      const k = i * 2;
-      idx.push(k - 2, k - 1, k + 1, k - 2, k + 1, k);
-    }
-  }
-  const deckGeo = new T.BufferGeometry();
-  deckGeo.setAttribute('position', new T.Float32BufferAttribute(pos, 3));
-  deckGeo.setAttribute('uv', new T.Float32BufferAttribute(uvs, 2));
-  deckGeo.setIndex(idx);
-  deckGeo.computeVertexNormals();
-  addMesh(g, deckGeo, cedarMat, [0, 0, 0], true, true);
-
-  // Heavy log beams, rustic timber guardrails, and A-frame piers into the rocky gully.
-  for (const side of [-1, 1]) {
-    for (let i = 0; i < segs; i++) {
-      const sA = mix(BRIDGE.s0, BRIDGE.s1, i / segs);
-      const sB = mix(BRIDGE.s0, BRIDGE.s1, (i + 1) / segs);
-      const pA = trailToWorld(sA, side * (BRIDGE.halfW + 0.06));
-      const pB = trailToWorld(sB, side * (BRIDGE.halfW + 0.06));
-      const yA = bridgeDeckY(sA);
-      const yB = bridgeDeckY(sB);
-      tube(g, cedarLogMat, [pA.wx, yA + 0.92, pA.wz], [pB.wx, yB + 0.92, pB.wz], 0.075, 0.075, 6);
-      tube(g, cedarLogMat, [pA.wx, yA + 0.44, pA.wz], [pB.wx, yB + 0.44, pB.wz], 0.048, 0.048, 6);
-      tube(g, cedarLogMat, [pA.wx, yA - 0.19, pA.wz], [pB.wx, yB - 0.19, pB.wz], 0.18, 0.18, 7);
-    }
-    for (let s = BRIDGE.s0; s <= BRIDGE.s1 + 0.5; s += 6) {
-      const p = trailToWorld(s, side * BRIDGE.halfW);
-      const yTop = bridgeDeckY(s);
-      const yG = terrainYFromTrail(s, side * BRIDGE.halfW) - 1.5;
-      tube(g, cedarLogMat, [p.wx, yG, p.wz], [p.wx, yTop + 1.05, p.wz], 0.15, 0.11, 7);
-    }
-  }
-  // Cross bracing between bridge piers underneath deck.
-  for (let s = BRIDGE.s0 + 6; s < BRIDGE.s1 - 4; s += 6) {
-    const pL = trailToWorld(s, -BRIDGE.halfW);
-    const pR = trailToWorld(s, BRIDGE.halfW);
-    const yT = bridgeDeckY(s) - 0.25;
-    const yB = min(terrainYFromTrail(s, -BRIDGE.halfW), terrainYFromTrail(s, BRIDGE.halfW)) - 0.4;
-    if (yT - yB > 2.0) {
-      tube(g, cedarLogMat, [pL.wx, yB, pL.wz], [pR.wx, yT, pR.wz], 0.08, 0.08, 6);
-      tube(g, cedarLogMat, [pR.wx, yB, pR.wz], [pL.wx, yT, pL.wz], 0.08, 0.08, 6);
-    }
-  }
-}
-
-// Sleek racing feather-flag checkpoints + matte finish arch.
-const checkpointFlags = [];
-CHECKPOINTS.forEach((s, idx) => {
-  const isFinish = idx === CHECKPOINTS.length - 1;
-  const g = grp();
-  const c = trailToWorld(s, 0);
-  const y = terrainYFromTrail(s, 0);
-  g.position.set(c.wx, y, c.wz);
-  g.rotation.y = trailYaw(s);
-
-  if (isFinish) {
-    const half = 5.4;
-    const h = 5.2;
-    box(g, steelMat, [-half, h / 2, 0], [0.28, h, 0.28]);
-    box(g, steelMat, [half, h / 2, 0], [0.28, h, 0.28]);
-    box(g, steelMat, [0, h, 0], [half * 2 + 0.5, 0.26, 0.3]);
-    addMesh(g, new T.PlaneGeometry(half * 2 - 0.2, 1.2), finishMat, [0, h - 0.65, 0], false, false);
-    addMesh(
-      g,
-      new T.PlaneGeometry(5.2, 0.96),
-      makeSignMat('FINISH', '#141d24', '#f2e8d4', 110, 512, 140),
-      [0, h + 0.48, 0.16],
-      false,
-      false
-    );
-  } else {
-    const half = trailHalfWidth(s) + 0.65;
-    const flagMat = stdMat(0xc4412d, 0, 0.82);
-    flagMat.side = T.DoubleSide;
-    for (const side of [-1, 1]) {
-      // Thin flexible dark carbon pole + graceful curved feather banner.
-      wire(
-        g,
-        steelMat,
-        [
-          [side * half, -0.2, 0],
-          [side * half, 2.3, 0],
-          [side * (half - 0.18), 3.4, 0],
-          [side * (half - 0.55), 3.85, 0],
-        ],
-        0.04,
-        true
-      );
-      const banner = addMesh(g, new T.PlaneGeometry(0.68, 2.25), flagMat, [side * (half - 0.34), 2.55, 0], true, false);
-      banner.rotation.y = side * 0.18;
-    }
-    checkpointFlags.push({ index: idx, mat: flagMat });
-  }
-});
-
-// Subtle slender alpine corner chevron markers.
-if (CHEVRONS.length > 0) {
-  const postGeo = new T.BoxGeometry(0.08, 1.35, 0.08);
-  const boardGeo = new T.BoxGeometry(0.68, 0.48, 0.05);
-  const posts = new T.InstancedMesh(postGeo, cedarLogMat, CHEVRONS.length);
-  const boards = new T.InstancedMesh(boardGeo, chevronMat, CHEVRONS.length);
-  const dummy = new T.Object3D();
-  CHEVRONS.forEach((ch, i) => {
-    dummy.position.set(ch.wx, ch.y + 0.62, ch.wz);
-    dummy.rotation.set(0, ch.yaw, 0);
-    dummy.scale.set(1, 1, 1);
-    dummy.updateMatrix();
-    posts.setMatrixAt(i, dummy.matrix);
-
-    dummy.position.set(ch.wx, ch.y + 1.18, ch.wz);
-    dummy.rotation.set(0, ch.yaw + (ch.dir > 0 ? 0 : PI), 0);
-    dummy.updateMatrix();
-    boards.setMatrixAt(i, dummy.matrix);
-  });
-  posts.castShadow = true;
-  boards.castShadow = true;
-  scene.add(posts, boards);
-}
-
-// ---------- Realistic Feathery Pine-Needle Alpha-Cutout Alpine Spruce Trees ----------
-const pineNeedleTex = makeTexture(
-  256,
-  (ctx, n) => {
-    ctx.clearRect(0, 0, n, n);
-    // Woody central twig branching outward.
-    ctx.strokeStyle = '#3d2c1e';
-    ctx.lineWidth = 5;
-    ctx.lineCap = 'round';
-    ctx.beginPath();
-    ctx.moveTo(n / 2, n - 8);
-    ctx.lineTo(n / 2, 16);
-    ctx.stroke();
-
-    const drawSprig = (x0, y0, ang, len, spread, isTip) => {
-      const x1 = x0 + cos(ang) * len;
-      const y1 = y0 + sin(ang) * len;
-      ctx.strokeStyle = '#3e2d20';
-      ctx.lineWidth = 2.4;
-      ctx.beginPath();
-      ctx.moveTo(x0, y0);
-      ctx.lineTo(x1, y1);
-      ctx.stroke();
-
-      const needles = floor(len * 0.85);
-      for (let k = 0; k <= needles; k++) {
-        const t = k / max(1, needles);
-        const bx = mix(x0, x1, t);
-        const by = mix(y0, y1, t);
-        const nLen = (1 - t * 0.45) * spread * (0.75 + rand() * 0.5);
-        for (const side of [-1, 1]) {
-          const na = ang + side * (0.55 + rand() * 0.42);
-          const shade = t * 0.55 + (isTip ? 0.35 : 0) + rand() * 0.25;
-          const r = Math.round(mix(58, 136, shade));
-          const g = Math.round(mix(104, 178, shade));
-          const b = Math.round(mix(58, 84, shade));
-          ctx.strokeStyle = `rgb(${r},${g},${b})`;
-          ctx.lineWidth = 2.6 + (1 - t) * 1.4;
-          ctx.beginPath();
-          ctx.moveTo(bx, by);
-          ctx.lineTo(bx + cos(na) * nLen, by + sin(na) * nLen);
-          ctx.stroke();
-        }
-      }
-    };
-
-    // Dense overlapping side twigs radiating toward outer pine silhouette.
-    for (let i = 0; i < 11; i++) {
-      const f = i / 10;
-      const y = mix(n - 20, 34, f);
-      const len = mix(106, 22, f * 0.92) * (0.85 + rand() * 0.3);
-      drawSprig(n / 2, y, -PI * 0.5 - (0.98 - f * 0.32), len, mix(22, 11, f), f > 0.65);
-      drawSprig(n / 2, y, -PI * 0.5 + (0.98 - f * 0.32), len, mix(22, 11, f), f > 0.65);
-    }
-    // Full feathery terminal tuft at outer tip.
-    drawSprig(n / 2, 46, -PI * 0.5, 38, 16, true);
-  },
-  true
-);
-pineNeedleTex.wrapS = pineNeedleTex.wrapT = T.ClampToEdgeWrapping;
-
-function makeBoughCard(w, len, droop) {
-  const g = new T.PlaneGeometry(w, len, 2, 3);
-  g.translate(0, len * 0.5, 0);
-  const p = g.attributes.position;
-  for (let i = 0; i < p.count; i++) {
-    const x = p.getX(i);
-    const y = p.getY(i);
-    const t = y / len;
-    // Slight natural V-cup cross section and graceful downward gravity droop.
-    const cup = abs(x / (w * 0.5)) * 0.08 * w;
-    p.setZ(i, -t * t * droop * len + cup);
-  }
-  // Lay outward along +Z with tip drooping downward.
-  g.rotateX(PI * 0.5);
-  g.computeVertexNormals();
-  return g;
-}
-
-function makePineGeos(variantSeed) {
-  const oldSeed = seed;
-  seed = variantSeed;
-
-  const trunk = new T.CylinderGeometry(0.024, 0.072, 0.96, 7);
-  trunk.translate(0, 0.45, 0);
-
-  const boughs = [];
-  // Bright tint multipliers so texture green is shaded, never squared to black.
-  const cDark = C(0x889c84);
-  const cMid = C(0xc0d2b0);
-  const cTip = C(0xf4f7df);
-
-  // Two vertical crossed inner-foliage filler cards prevent bare pole gaps from any angle.
-  for (let a = 0; a < 2; a++) {
-    const core = new T.PlaneGeometry(0.46, 0.72, 1, 2);
-    core.translate(0, 0.56, 0);
-    core.rotateY((a * PI) / 2);
-    const cp = core.attributes.position;
-    const cc = [];
-    for (let k = 0; k < cp.count; k++) {
-      const vt = clamp((cp.getY(k) - 0.2) / 0.72, 0, 1);
-      tmpCol.copy(cDark).lerp(cMid, vt * 0.75);
-      cc.push(tmpCol.r, tmpCol.g, tmpCol.b);
-    }
-    core.setAttribute('color', new T.Float32BufferAttribute(cc, 3));
-    boughs.push(core);
-  }
-
-  const tiers = 12;
-  for (let j = 0; j < tiers; j++) {
-    const t = j / (tiers - 1);
-    const yBase = 0.16 + t * 0.78;
-    const count = j === tiers - 1 ? 4 : j > 7 ? 5 : 6;
-    const baseLen = mix(0.45, 0.13, Math.pow(t, 0.88));
-    const baseW = baseLen * 1.32;
-    for (let b = 0; b < count; b++) {
-      const ang = (b * TAU) / count + j * 0.73 + (rand() - 0.5) * 0.32;
-      const len = baseLen * (0.86 + rand() * 0.28);
-      const w = baseW * (0.88 + rand() * 0.26);
-      const card = makeBoughCard(w, len, 0.32 + (1 - t) * 0.18);
-      card.rotateX(0.36 + (1 - t) * 0.26 + (rand() - 0.5) * 0.12);
-      card.rotateY(ang);
-      card.translate(0, yBase + (rand() - 0.5) * 0.03, 0);
-
-      const pos = card.attributes.position;
-      const cols = [];
-      for (let k = 0; k < pos.count; k++) {
-        const px = pos.getX(k);
-        const pz = pos.getZ(k);
-        const dist = clamp(Math.hypot(px, pz) / max(0.08, len), 0, 1);
-        tmpCol
-          .copy(cDark)
-          .lerp(cMid, clamp(t * 0.55 + dist * 0.55, 0, 1))
-          .lerp(cTip, clamp(t * 0.5 + dist * 0.5, 0, 1) * 0.65);
-        cols.push(tmpCol.r, tmpCol.g, tmpCol.b);
-      }
-      card.setAttribute('color', new T.Float32BufferAttribute(cols, 3));
-      boughs.push(card);
-    }
-  }
-  for (let a = 0; a < 3; a++) {
-    const top = new T.PlaneGeometry(0.18, 0.28);
-    top.translate(0, 0.96, 0);
-    top.rotateY((a * PI) / 3);
-    const cols = [];
-    for (let k = 0; k < top.attributes.position.count; k++) cols.push(cTip.r, cTip.g, cTip.b);
-    top.setAttribute('color', new T.Float32BufferAttribute(cols, 3));
-    boughs.push(top);
-  }
-
-  const foliage = safeMerge(boughs);
-  // Classic foliage normal smoothing: blend 70% toward world +Y so undersides never crush to black.
-  const fn = foliage.attributes.normal;
-  for (let i = 0; i < fn.count; i++) {
-    const nx = fn.getX(i) * 0.3;
-    const ny = fn.getY(i) * 0.3 + 0.7;
-    const nz = fn.getZ(i) * 0.3;
-    const inv = 1 / (Math.hypot(nx, ny, nz) || 1);
-    fn.setXYZ(i, nx * inv, ny * inv, nz * inv);
-  }
-
-  seed = oldSeed;
-  return { trunk, foliage };
-}
-
-{
-  const barkMat = stdMat(0x5a4130, 0.0, 0.95);
-  const foliageMat = new T.MeshLambertMaterial({
-    map: pineNeedleTex,
-    alphaTest: 0.3,
-    side: T.DoubleSide,
-    vertexColors: true,
-  });
-  foliageMat.onBeforeCompile = sh => {
-    sh.fragmentShader = sh.fragmentShader.replace(
-      '#include <normal_fragment_begin>',
-      '#include <normal_fragment_begin>\nnormal *= faceDirection;'
-    );
-  };
-  const pineA = makePineGeos(111);
-  const pineB = makePineGeos(379);
-  const listA = [];
-  const listB = [];
-  TREES.forEach((tr, i) => ((i & 1) === 0 ? listA : listB).push(tr));
-  const dummy = new T.Object3D();
-  for (const [pine, list] of [
-    [pineA, listA],
-    [pineB, listB],
+  const parts = [];
+  for (const [ox, oy, oz, rr] of [
+    [0, 0.2, 0, 0.78],
+    [-0.48, 0.08, 0.18, 0.58],
+    [0.46, 0.1, -0.2, 0.62],
   ]) {
-    const trunks = new T.InstancedMesh(pine.trunk, barkMat, list.length);
-    const needles = new T.InstancedMesh(pine.foliage, foliageMat, list.length);
-    list.forEach((tr, i) => {
-      const hScale = tr.h * 1.12;
-      const wScale = tr.h * (0.98 + (i % 4) * 0.07);
-      dummy.position.set(tr.wx, tr.y - 0.38, tr.wz);
-      dummy.rotation.set(tr.tilt, tr.rot, tr.tilt * 0.55);
-      dummy.scale.set(wScale, hScale, wScale);
-      dummy.updateMatrix();
-      trunks.setMatrixAt(i, dummy.matrix);
-      needles.setMatrixAt(i, dummy.matrix);
-    });
-    trunks.castShadow = true;
-    trunks.receiveShadow = true;
-    needles.castShadow = false;
-    needles.receiveShadow = true;
-    scene.add(trunks, needles);
+    const b = new T.IcosahedronGeometry(rr, 1);
+    b.translate(ox, oy, oz);
+    parts.push(b);
   }
-}
-
-// ---------- Sculpted Mossy Granite Boulders (3 Variants, Multi-Freq Ridged Displacement) ----------
-function makeBoulderGeo(variantSeed) {
-  const g = new T.IcosahedronGeometry(1, 2);
-  const p = g.attributes.position;
-  for (let i = 0; i < p.count; i++) {
-    let x = p.getX(i);
-    let y = p.getY(i);
-    let z = p.getZ(i);
-    const n1 = sin(x * 2.1 + variantSeed) * cos(y * 1.9 - z * 1.6);
-    const n2 = sin(z * 4.3 + y * 3.7 + variantSeed * 0.5) * 0.5;
-    const n3 = cos(x * 6.5 - y * 5.2 + variantSeed) * 0.25;
-    const disp = 0.86 + 0.19 * n1 + 0.08 * n2 + 0.04 * n3;
-    x *= disp * 1.08;
-    y *= disp * (y < 0 ? 0.56 : 0.84);
-    z *= disp * 0.94;
-    p.setXYZ(i, x, y, z);
-  }
-  g.computeVertexNormals();
-  const norm = g.attributes.normal;
-  const cols = [];
-  const cDark = C(0x5c5f5c);
-  const cLight = C(0xa29d91);
-  const cMoss = C(0x5f713b);
-  for (let i = 0; i < p.count; i++) {
-    const ny = norm.getY(i);
-    const py = p.getY(i);
-    const t = clamp(0.45 + 0.35 * py + 0.2 * ny, 0, 1);
-    tmpCol.copy(cDark).lerp(cLight, t);
-    if (ny > 0.55) {
-      tmpCol.lerp(cMoss, sm((ny - 0.55) / 0.35) * 0.52);
-    }
-    cols.push(tmpCol.r, tmpCol.g, tmpCol.b);
-  }
-  g.setAttribute('color', new T.Float32BufferAttribute(cols, 3));
-  return g;
+  const bushGeo = safeMerge(parts);
+  const shrubInst = new T.InstancedMesh(bushGeo, new T.MeshLambertMaterial({ color: 0xffffff }), SHRUBS.length);
+  const dummy = new T.Object3D();
+  const sPal = [C(0x52961d), C(0x6db322), C(0x82c629), C(0x43801a)];
+  SHRUBS.forEach((sh, i) => {
+    dummy.position.set(sh.wx, sh.wy + sh.h * 0.08 - 0.18, sh.wz);
+    dummy.rotation.set(0, sh.rot, 0);
+    dummy.scale.set(sh.r * 1.1, sh.h, sh.r * 1.0);
+    dummy.updateMatrix();
+    shrubInst.setMatrixAt(i, dummy.matrix);
+    shrubInst.setColorAt(i, sPal[i % sPal.length]);
+  });
+  shrubInst.castShadow = true;
+  shrubInst.receiveShadow = true;
+  scene.add(shrubInst);
 }
 
 {
-  const rockMat = new T.MeshStandardMaterial({
-    vertexColors: true,
-    bumpMap: gritTex,
-    bumpScale: 0.08,
-    roughness: 0.92,
-    metalness: 0.0,
-  });
-  const variants = [makeBoulderGeo(17), makeBoulderGeo(43), makeBoulderGeo(89)];
-  const allRocks = [...BOULDERS, ...SCENIC_ROCKS];
-  const buckets = [[], [], []];
-  allRocks.forEach((rk, i) => buckets[i % 3].push(rk));
+  const rockGeo = new T.DodecahedronGeometry(1, 0);
+  const rockMat = new T.MeshLambertMaterial({ color: 0xb1b0a8 });
+  const rockInst = new T.InstancedMesh(rockGeo, rockMat, ROCKS.length);
   const dummy = new T.Object3D();
-  for (let v = 0; v < 3; v++) {
-    const list = buckets[v];
-    if (!list.length) continue;
-    const inst = new T.InstancedMesh(variants[v], rockMat, list.length);
-    list.forEach((rk, i) => {
-      dummy.position.set(rk.wx, rk.y + rk.h * 0.28 - 0.14, rk.wz);
-      dummy.rotation.set(rand() * 0.25, rk.rot, rand() * 0.25);
-      dummy.scale.set(rk.r * 1.05, rk.h * 0.95, rk.r * 0.95);
-      dummy.updateMatrix();
-      inst.setMatrixAt(i, dummy.matrix);
-    });
-    inst.castShadow = true;
-    inst.receiveShadow = true;
-    scene.add(inst);
+  ROCKS.forEach((rk, i) => {
+    dummy.position.set(rk.wx, rk.wy - rk.h * 0.12, rk.wz);
+    dummy.rotation.set(rand() * 0.35, rk.rot, rand() * 0.35);
+    dummy.scale.set(rk.r, rk.h, rk.r * 0.82);
+    dummy.updateMatrix();
+    rockInst.setMatrixAt(i, dummy.matrix);
+  });
+  rockInst.receiveShadow = true;
+  scene.add(rockInst);
+}
+
+// Clean blocky cheering spectators matching photo-1 & photo-2 (arms cleanly outside torso!).
+const specArmGroups = [];
+{
+  const skinMat = stdMat(0xdca984, 0, 0.82);
+  const pantsMat = stdMat(0x232d3b, 0, 0.88);
+  for (const sp of SPECTATORS) {
+    const g = grp();
+    g.position.set(sp.wx, sp.wy - 0.06, sp.wz);
+    g.rotation.y = sp.yaw;
+    const jacketMat = stdMat(sp.color, 0, 0.85);
+    // Distinct legs
+    box(g, pantsMat, [-0.095, 0.44, 0], [0.14, 0.88, 0.2]);
+    box(g, pantsMat, [0.095, 0.44, 0], [0.14, 0.88, 0.2]);
+    // Torso jacket + head
+    box(g, jacketMat, [0, 1.15, 0], [0.44, 0.62, 0.25]);
+    box(g, skinMat, [0, 1.66, 0], [0.27, 0.29, 0.25]);
+    for (const s of [-1, 1]) {
+      const arm = grp(g);
+      arm.position.set(s * 0.305, 1.4, 0);
+      if (sp.cheering) {
+        arm.rotation.z = s * -0.45; // raise cleanly outward above shoulder!
+        box(arm, jacketMat, [0, 0.26, 0], [0.12, 0.54, 0.12]);
+        box(arm, skinMat, [0, 0.56, 0], [0.11, 0.11, 0.11]);
+        specArmGroups.push({ arm, phase: sp.phase + s * 0.6, side: s });
+      } else {
+        box(arm, jacketMat, [0, -0.24, 0], [0.12, 0.5, 0.12]);
+      }
+    }
   }
 }
 
-// ---------- Ultra-Detailed 60-Tread Spoked PBR MTB + Articulated Steering/Suspension + Rider ----------
-const blackMat = stdMat(0x14191d, 0.15, 0.65);
-const metalMat = stdMat(0x7c8a91, 0.78, 0.28);
-const rubberMat = stdMat(0x19181a, 0.02, 0.94);
-const goldMat = stdMat(0xef9f31, 0.6, 0.26);
-const darkMat = stdMat(0x282f35, 0.12, 0.72);
-const pantsMat = stdMat(0x212932, 0.02, 0.85);
-const shoeMat = stdMat(0x352f2b, 0.02, 0.86);
-const sockMat = stdMat(0xeeeeea, 0.02, 0.82);
-const whiteMat = stdMat(0xf8f8f4, 0.05, 0.68);
-const visorMat = stdMat(0x18232d, 0.55, 0.2);
+// ---------- Detailed Red/Black Downhill Rival Rider (Matches photo-2..photo-5) ----------
+const blackMat = stdMat(0x14181c, 0.15, 0.62);
+const rubberMat = stdMat(0x1a1a1c, 0.02, 0.94);
+const metalMat = stdMat(0x7c8a91, 0.8, 0.28);
+const goldMat = stdMat(0xef9f31, 0.55, 0.28);
+const darkMat = stdMat(0x252c33, 0.12, 0.7);
+const pantsMat = stdMat(0x222932, 0.02, 0.86);
+const whiteMat = stdMat(0xf5f5ef, 0.05, 0.72);
+const skinMat = new T.MeshStandardMaterial({ color: 0xd9a17e, roughness: 0.78, metalness: 0.01 });
+const redJersey = stdMat(0xdc2620, 0.04, 0.72);
+const paintRed = stdMat(0xe03224, 0.38, 0.3);
 
-function makeWheel(parent, zPos) {
+function makeWheel(parent, zPos, knobby = true) {
   const w = grp(parent);
   w.position.set(0, 0.365, zPos);
-  for (const [radius, r, m] of [
-    [0.33, 0.039, rubberMat],
-    [0.293, 0.017, blackMat],
-    [0.095, 0.008, metalMat],
-    [0.072, 0.006, metalMat],
-  ]) {
-    const o = addMesh(w, new T.TorusGeometry(radius, r, 10, 48), m, [radius < 0.1 ? -0.055 : 0, 0, 0]);
-    o.rotation.y = PI / 2;
-  }
-  tube(w, metalMat, [-0.09, 0, 0], [0.09, 0, 0], 0.03);
-  for (let i = 0; i < 60; i++) {
-    const a = (i * TAU) / 60;
-    // 60 knobby rubber tread lugs
-    box(w, blackMat, [0, 0.365 * cos(a), 0.365 * sin(a)], [0.069, 0.013, 0.024]).rotation.x = a;
-    // 30 metallic spokes
+  const tire = addMesh(w, new T.TorusGeometry(0.325, 0.041, 10, 44), rubberMat, [0, 0, 0]);
+  tire.rotation.y = PI / 2;
+  const rim = addMesh(w, new T.TorusGeometry(0.286, 0.017, 6, 36), blackMat, [0, 0, 0]);
+  rim.rotation.y = PI / 2;
+  tube(w, metalMat, [-0.08, 0, 0], [0.08, 0, 0], 0.028);
+  const knobCount = knobby ? 44 : 28;
+  for (let i = 0; i < knobCount; i++) {
+    const a = (i * TAU) / knobCount;
+    if (knobby) {
+      box(w, rubberMat, [0, 0.365 * cos(a), 0.365 * sin(a)], [0.072, 0.016, 0.028]).rotation.x = a;
+    }
     if (i % 2 === 0) {
-      tube(w, metalMat, [i % 4 ? -0.03 : 0.03, 0, 0], [0, 0.294 * cos(a), 0.294 * sin(a)], 0.0022, 0.0022, 4, false);
-    }
-    // 6-spider vented disc brake rotor arms
-    if (i % 10 === 0) {
-      tube(w, metalMat, [-0.055, 0, 0], [-0.055, 0.096 * cos(a), 0.096 * sin(a)], 0.007, 0.007, 6, false);
-    }
-    // Gold rim decal accents
-    if (i % 30 < 5) {
-      for (const side of [-1, 1]) {
-        box(w, goldMat, [side * 0.018, 0.294 * cos(a), 0.294 * sin(a)], [0.004, 0.015, 0.03], false).rotation.x = a;
-      }
+      tube(w, metalMat, [i % 4 ? -0.028 : 0.028, 0, 0], [0, 0.285 * cos(a), 0.285 * sin(a)], 0.0022, 0.0022, 4, false);
     }
   }
-  batchGroup(w);
   return w;
 }
 
-function makeBars(parent, origin = [0, 0, 0]) {
-  const g = grp(parent);
-  g.position.set(origin[0], origin[1], origin[2]);
-  for (const s of [-1, 1]) {
-    tube(g, blackMat, [0, 0.11, -0.03], [0.21 * s, 0.15, 0.0], 0.019);
-    tube(g, blackMat, [0.21 * s, 0.15, 0.0], [0.434 * s, 0.155, 0.02], 0.015);
-    tube(g, rubberMat, [0.278 * s, 0.15, 0.0], [0.433 * s, 0.155, 0.02], 0.022);
-    tube(g, goldMat, [0.26 * s, 0.15, 0.0], [0.28 * s, 0.15, 0.0], 0.025);
-    tube(g, metalMat, [0.25 * s, 0.15, 0.0], [0.26 * s, 0.135, -0.061], 0.012);
-    tube(g, blackMat, [0.26 * s, 0.135, -0.061], [0.369 * s, 0.13, -0.05], 0.008);
-    // Curved hydraulic brake cables!
-    wire(
-      g,
-      rubberMat,
-      [
-        [s * 0.25, 0.15, -0.02],
-        [s * 0.19, 0.08, -0.27],
-        [-s * 0.04, -0.06, -0.3],
-        [-s * 0.07, -0.17, -0.14],
-      ],
-      0.005
-    );
-  }
-  box(g, blackMat, [0, 0.11, 0.0], [0.085, 0.047, 0.125]);
-  tube(g, metalMat, [0, 0.11, 0.035], [0, 0.143, 0.035], 0.024);
-  return g;
-}
-
-function createBikeModel(jerseyHex, frameHex, num) {
+function createRivalModel() {
   const root = grp();
-  const rearWheel = makeWheel(root, 0.595);
+  const rearWheel = makeWheel(root, 0.59, true);
+  const frontWheel = makeWheel(root, -0.59, true);
   const chassis = grp(root);
 
-  const paintMat = stdMat(frameHex, 0.38, 0.28);
-  const jerseyMat = stdMat(jerseyHex, 0.04, 0.72);
-  const plateMat = makeSignMat(num, '#f3eee3', '#161924', 340, 512, 512);
-
-  // Full-suspension frame
-  tube(chassis, paintMat, [0, 0.36, 0.12], [0, 0.8, -0.4], 0.046, 0.055);
-  tube(chassis, paintMat, [0, 0.76, 0.24], [0, 0.85, -0.39], 0.038, 0.03);
+  tube(chassis, paintRed, [0, 0.36, 0.12], [0, 0.8, -0.4], 0.046, 0.055);
+  tube(chassis, paintRed, [0, 0.76, 0.24], [0, 0.85, -0.39], 0.038, 0.03);
   tube(chassis, blackMat, [0, 0.36, 0.12], [0, 0.93, 0.29], 0.032, 0.019);
-  tube(chassis, blackMat, [0, 0.51, 0.19], [0, 0.765, -0.12], 0.029);
-  tube(chassis, goldMat, [0, 0.51, 0.19], [0, 0.66, 0.016], 0.032);
-  tube(chassis, blackMat, [0, 0.78, -0.424], [0, 1.0, -0.34], 0.052, 0.033);
-  ball(chassis, rubberMat, [0, 0.93, 0.285], [0.092, 0.037, 0.156]);
+  tube(chassis, blackMat, [0, 0.78, -0.42], [0, 1.0, -0.34], 0.05, 0.034);
+  ball(chassis, rubberMat, [0, 0.93, 0.285], [0.09, 0.036, 0.15]);
   for (const s of [-1, 1]) {
-    tube(chassis, blackMat, [0.079 * s, 0.36, 0.595], [0.037 * s, 0.36, 0.12], 0.022);
-    tube(chassis, paintMat, [0.079 * s, 0.36, 0.595], [0.028 * s, 0.67, 0.163], 0.018);
-    tube(chassis, metalMat, [0.088, 0.36 + 0.06 * s, 0.595], [0.088, 0.36 + 0.087 * s, 0.12], 0.006, 0.006, 6, false);
+    tube(chassis, blackMat, [0.078 * s, 0.36, 0.59], [0.036 * s, 0.36, 0.12], 0.022);
+    tube(chassis, paintRed, [0.078 * s, 0.36, 0.59], [0.028 * s, 0.68, 0.16], 0.018);
+    tube(chassis, darkMat, [0.085 * s, 0.365, -0.59], [0.085 * s, 0.88, -0.38], 0.03);
+    tube(chassis, blackMat, [0, 1.0, -0.38], [0.42 * s, 1.04, -0.35], 0.016);
   }
-  tube(chassis, blackMat, [-0.056, 0.36, 0.12], [0.073, 0.36, 0.12], 0.085);
 
-  // Articulated steerable fork pivot at headtube (handlebars + cables + stanchions + compressing lowers + wheel)
-  const forkPivot = grp(chassis);
-  forkPivot.position.set(0, 0.89, -0.38);
-  makeBars(forkPivot, [0, 0, -0.01]);
-  for (const s of [-1, 1]) {
-    tube(forkPivot, goldMat, [0.085 * s, -0.21, -0.095], [0.085 * s, -0.01, 0.0], 0.022);
-    tube(forkPivot, blackMat, [0.085 * s, -0.01, 0.0], [0, -0.01, 0.0], 0.026);
-  }
-  batchGroup(forkPivot);
-
-  const forkLower = grp(forkPivot);
-  for (const s of [-1, 1]) {
-    tube(forkLower, darkMat, [0.085 * s, -0.525, -0.215], [0.085 * s, -0.21, -0.095], 0.032);
-    tube(forkLower, paintMat, [0.085 * s, -0.488, -0.2], [0.085 * s, -0.37, -0.155], 0.033);
-  }
-  batchGroup(forkLower);
-  const frontWheel = makeWheel(forkLower, -0.215);
-  frontWheel.position.set(0, -0.525, -0.215);
-
-  // Full-detail rider body
   const body = grp(chassis);
-  ball(body, pantsMat, [0, 1.055, 0.2], [0.186, 0.146, 0.165]);
+  ball(body, pantsMat, [0, 1.055, 0.2], [0.185, 0.145, 0.165]);
   const chest = grp(body);
-  chest.position.set(0, 1.095, 0.184);
-  chest.rotation.x = -0.794;
-  const jersey = tube(chest, jerseyMat, [0, 0, 0], [0, 0.545, 0], 0.194, 0.248, 24);
-  jersey.scale.z = 0.67;
-  ball(chest, jerseyMat, [0, 0.524, 0], [0.253, 0.127, 0.151]);
-  tube(chest, blackMat, [0, -0.02, 0], [0, 0.055, 0], 0.214, 0.216).scale.z = 0.72;
-  tube(chest, jerseyMat, [0, 0.075, 0], [0, 0.123, 0], 0.209, 0.201).scale.z = 0.69;
-  // Sleek low-profile MTB hydration pack with shoulder straps & clean centered race plate.
-  box(chest, darkMat, [0, 0.34, 0.155], [0.23, 0.24, 0.075]);
-  for (const s of [-1, 1]) {
-    box(chest, blackMat, [s * 0.095, 0.44, 0.115], [0.036, 0.2, 0.088], false);
-  }
-  addMesh(chest, new T.PlaneGeometry(0.18, 0.172), plateMat, [0, 0.34, 0.196], false, false);
-  tube(chest, blackMat, [0, 0.58, 0], [0, 0.704, 0], 0.109);
-
+  chest.position.set(0, 1.095, 0.18);
+  chest.rotation.x = -0.8;
+  tube(chest, redJersey, [0, 0, 0], [0, 0.54, 0], 0.19, 0.245, 16).scale.z = 0.67;
+  ball(chest, redJersey, [0, 0.52, 0], [0.25, 0.12, 0.15]);
+  box(chest, darkMat, [0, 0.34, 0.15], [0.22, 0.23, 0.07]);
+  box(chest, whiteMat, [0, 0.45, 0.19], [0.14, 0.04, 0.01], false);
   for (const s of [-1, 1]) {
     const sh = [0.22 * s, 1.46, -0.19];
-    const el = [0.389 * s, 1.27, 0.01];
-    const hand = [0.357 * s, 1.05, -0.376];
-    ball(body, jerseyMat, sh, [0.107, 0.108, 0.119]);
-    tube(body, jerseyMat, sh, el, 0.111, 0.075);
-    tube(body, whiteMat, [0.318 * s, 1.35, -0.075], [0.341 * s, 1.325, -0.05], 0.095, 0.094);
-    ball(body, blackMat, el, [0.078, 0.082, 0.079]);
-    tube(body, blackMat, el, hand, 0.075, 0.047);
-    ball(body, blackMat, hand, [0.077, 0.054, 0.062]);
-    tube(body, jerseyMat, [0.363 * s, 1.1, -0.29], [0.36 * s, 1.076, -0.33], 0.056, 0.056);
+    const el = [0.38 * s, 1.27, 0.01];
+    const hd = [0.36 * s, 1.04, -0.36];
+    ball(body, redJersey, sh, [0.1, 0.1, 0.11]);
+    tube(body, redJersey, sh, el, 0.1, 0.072);
+    tube(body, whiteMat, [0.32 * s, 1.35, -0.08], [0.34 * s, 1.32, -0.05], 0.09, 0.09);
+    tube(body, blackMat, el, hd, 0.072, 0.046);
+    ball(body, redJersey, hd, [0.068, 0.052, 0.06]);
   }
-
-  // Full-face downhill helmet with aero stripes, visor, ear vents, and white goggles
   const head = grp(body);
-  head.position.set(0, 1.695, -0.345);
-  head.rotation.x = -0.15;
-  ball(head, visorMat, [0, 0, 0], [0.163, 0.186, 0.199]);
-  ball(head, rubberMat, [0, -0.06, -0.092], [0.15, 0.12, 0.159]);
-  ball(head, jerseyMat, [0, 0.105, -0.176], [0.17, 0.024, 0.163]);
-  for (const s of [-1, 1]) {
-    wire(
-      head,
-      jerseyMat,
-      [
-        [s * 0.095, -0.018, 0.157],
-        [s * 0.078, 0.12, 0.12],
-        [s * 0.07, 0.179, 0],
-        [s * 0.089, 0.134, -0.119],
-      ],
-      0.018
-    );
-    wire(
-      head,
-      blackMat,
-      [
-        [s * 0.028, 0.055, 0.183],
-        [s * 0.021, 0.158, 0.109],
-        [s * 0.022, 0.184, -0.035],
-      ],
-      0.014
-    );
-    tube(head, darkMat, [s * 0.144, -0.03, 0], [s * 0.164, -0.03, 0], 0.067);
-  }
-  box(head, whiteMat, [0, -0.018, 0.194], [0.089, 0.021, 0.009], false);
-  batchGroup(head);
-  batchGroup(body);
-  batchGroup(chest);
+  head.position.set(0, 1.69, -0.34);
+  ball(head, blackMat, [0, 0, 0], [0.16, 0.18, 0.19]);
+  ball(head, redJersey, [0, 0.105, -0.17], [0.165, 0.024, 0.155]);
+  wire(head, redJersey, [[-0.08, -0.01, 0.15], [-0.07, 0.16, 0.04], [-0.08, 0.12, -0.12]], 0.018);
+  wire(head, redJersey, [[0.08, -0.01, 0.15], [0.07, 0.16, 0.04], [0.08, 0.12, -0.12]], 0.018);
+  box(head, whiteMat, [0, -0.015, 0.19], [0.09, 0.024, 0.01], false);
 
-  // Articulated 2-bone IK legs + shoes + socks + pedals
   const limbs = [];
   for (const s of [-1, 1]) {
-    const thigh = tube(chassis, pantsMat, [0, 0, 0], [0, 1, 0], 0.119, 0.089);
-    const calf = tube(chassis, blackMat, [0, 0, 0], [0, 1, 0], 0.081, 0.047);
-    const knee = ball(chassis, rubberMat, [0, 0, 0], [0.088, 0.09, 0.097]);
-    const crank = tube(chassis, metalMat, [0, 0, 0], [0, 1, 0], 0.019);
+    const thigh = tube(chassis, pantsMat, [0, 0, 0], [0, 1, 0], 0.11, 0.082, 8);
+    const calf = tube(chassis, blackMat, [0, 0, 0], [0, 1, 0], 0.075, 0.045, 8);
+    const knee = ball(chassis, redJersey, [0, 0, 0], [0.08, 0.08, 0.085]);
     const foot = grp(chassis);
-    ball(foot, shoeMat, [0, 0.032, -0.028], [0.068, 0.059, 0.148]);
-    ball(foot, blackMat, [0, -0.003, -0.028], [0.069, 0.031, 0.146]);
-    tube(foot, sockMat, [0, 0.05, 0.016], [0, 0.177, 0.033], 0.052);
-    box(foot, paintMat, [0, -0.028, 0], [0.127, 0.013, 0.115]);
-    limbs.push({ thigh, calf, knee, foot, crank, s });
+    ball(foot, redJersey, [0, 0.03, -0.02], [0.065, 0.05, 0.13]);
+    limbs.push({ thigh, calf, knee, foot, s });
   }
 
   const tmpV = V();
@@ -1509,99 +1199,203 @@ function createBikeModel(jerseyHex, frameHex, num) {
     o.quaternion.setFromUnitVectors(tmpUp, tmpV.normalize());
   }
 
-  function animate(r, idleWave = 0) {
-    forkPivot.rotation.y = r.steerAngle;
-    const fComp = clamp(-r.suspFront, -0.08, 0.14);
-    forkLower.position.set(0, fComp * 0.92, fComp * 0.35);
-    chassis.position.y = clamp(r.suspRear * 0.85, -0.14, 0.08);
-    frontWheel.rotation.x = -r.wheelAngle;
+  function animate(r) {
     rearWheel.rotation.x = -r.wheelAngle;
-
-    const bend =
-      clamp(-r.suspRear * 0.65 - (r.air > 0 ? 0.08 : 0), -0.14, 0.04) + idleWave;
+    frontWheel.rotation.x = -r.wheelAngle;
+    const bend = clamp(-r.suspRear * 0.6, -0.14, 0.04);
     body.position.y = bend;
-    body.position.z = r.wheelie * 0.24 + (r.braking ? -0.05 : 0);
-    body.rotation.x = -bend * 0.47 - r.wheelie * 0.32;
-    body.rotation.z = -r.roll * 0.24;
-
-    for (const { thigh, calf, knee, foot, crank, s } of limbs) {
-      const hip = V(s * 0.105, 1.06 + bend, 0.207 + body.position.z);
-      const pedal = V(
-        s * 0.147,
-        0.405 + s * 0.16 * sin(r.pedalPhase),
-        0.12 + s * 0.16 * cos(r.pedalPhase)
-      );
+    body.rotation.x = -bend * 0.45 - r.wheelie * 0.3;
+    for (const { thigh, calf, knee, foot, s } of limbs) {
+      const hip = V(s * 0.105, 1.05 + bend, 0.2);
+      const pedal = V(s * 0.145, 0.4 + s * 0.15 * sin(r.pedalPhase), 0.12 + s * 0.15 * cos(r.pedalPhase));
       const v = pedal.clone().sub(hip);
       const mid = hip
         .clone()
         .lerp(pedal, 0.5)
-        .addScaledVector(
-          V(0.11 * s, -v.z, v.y).normalize(),
-          sqrt(max(0.006, 0.456 * 0.456 - v.lengthSq() / 4))
-        );
+        .addScaledVector(V(0.1 * s, -v.z, v.y).normalize(), sqrt(max(0.008, 0.45 * 0.45 - v.lengthSq() / 4)));
       link(thigh, hip, mid);
       link(calf, mid, pedal);
       knee.position.copy(mid);
       foot.position.copy(pedal);
-      link(crank, V(s * 0.1, 0.36, 0.12), pedal);
     }
   }
 
   return { root, animate };
 }
 
-const bikes = [
-  createBikeModel(0xf03a1e, 0xea4419, '07'),
-  createBikeModel(0x167cff, 0x2088ff, '12'),
-  createBikeModel(0xffad04, 0xf2a508, '31'),
-  createBikeModel(0x21deaa, 0x1fc59a, '45'),
-];
+const playerBikeModel = createRivalModel();
+const rivalBikeModel = createRivalModel();
 
-// Detailed First-Person GoPro Cockpit (4 wrapped fingers per glove, brake cables, Kashima stanchions, 60-tread wheel).
-const cockpit = grp();
-const cockpitSteer = grp(cockpit);
-cockpitSteer.position.set(0, -1.28, -0.54);
-cockpitSteer.rotation.x = 0.14;
-makeBars(cockpitSteer, [0, 0.89, -0.025]);
-const cockpitPaint = stdMat(0xea4419, 0.35, 0.3);
-for (const s of [-1, 1]) {
-  tube(cockpitSteer, goldMat, [s * 0.084, 0.85, -0.025], [s * 0.084, 0.366, -0.23], 0.025);
-  tube(cockpitSteer, blackMat, [s * 0.36, 1.046, -0.015], [s * 0.55, 1.17, 0.375], 0.048, 0.079);
-  tube(cockpitSteer, cockpitPaint, [s * 0.39, 1.065, 0.045], [s * 0.402, 1.076, 0.075], 0.058);
-  ball(cockpitSteer, blackMat, [s * 0.36, 1.057, -0.015], [0.075, 0.055, 0.064]);
-  for (let f = 0; f < 4; f++) {
-    ball(cockpitSteer, darkMat, [s * (0.31 + 0.03 * f), 1.048, -0.047], [0.016, 0.037, 0.033]);
+function taperedTube(parent, mat, pts, r0, r1, tSegs = 20, rSegs = 12) {
+  const curve = new T.CatmullRomCurve3(pts.map(p => V(p[0], p[1], p[2])));
+  const frames = curve.computeFrenetFrames(tSegs, false);
+  const pos = [];
+  const idx = [];
+  const p = V();
+  const stride = rSegs + 1;
+  for (let i = 0; i <= tSegs; i++) {
+    const t = i / tSegs;
+    curve.getPointAt(t, p);
+    const rad = mix(r0, r1, sm(t));
+    const n = frames.normals[i];
+    const b = frames.binormals[i];
+    for (let j = 0; j <= rSegs; j++) {
+      const th = (j / rSegs) * TAU;
+      const cx = cos(th);
+      const cy = sin(th);
+      pos.push(
+        p.x + rad * (cx * n.x + cy * b.x),
+        p.y + rad * (cx * n.y + cy * b.y),
+        p.z + rad * (cx * n.z + cy * b.z)
+      );
+    }
   }
+  for (let i = 0; i < tSegs; i++) {
+    for (let j = 0; j < rSegs; j++) {
+      const a = i * stride + j;
+      const b = a + 1;
+      const c = a + stride;
+      const d = c + 1;
+      idx.push(a, b, c, b, d, c);
+    }
+  }
+  const geo = new T.BufferGeometry();
+  geo.setAttribute('position', new T.Float32BufferAttribute(pos, 3));
+  geo.setIndex(idx);
+  geo.computeVertexNormals();
+  return addMesh(parent, geo, mat, [0, 0, 0], false, true);
 }
-batchGroup(cockpitSteer);
-const cockpitWheel = makeWheel(cockpitSteer, -0.23);
+
+// ---------- Iconic First-Person Handlebar Cockpit (Matches photo-1..photo-5 closely!) ----------
+const cockpit = grp();
+const cockpitBars = grp(cockpit);
+cockpitBars.position.set(0, -0.39, -0.60);
+
+// Wide contoured matte-black riser handlebar.
+for (const s of [-1, 1]) {
+  wire(
+    cockpitBars,
+    blackMat,
+    [
+      [0, -0.02, 0.0],
+      [s * 0.12, -0.014, 0.008],
+      [s * 0.25, 0.02, 0.016],
+      [s * 0.45, 0.022, 0.032],
+    ],
+    0.017
+  );
+  // Textured rubber grips.
+  tube(cockpitBars, rubberMat, [s * 0.31, 0.021, 0.022], [s * 0.47, 0.022, 0.034], 0.023, 0.023, 12);
+  // Sleek low-profile rectangular brake/shifter master cylinders & angled brake levers.
+  box(cockpitBars, blackMat, [s * 0.248, 0.035, -0.006], [0.062, 0.024, 0.044]);
+  box(cockpitBars, blackMat, [s * 0.285, 0.01, -0.04], [0.082, 0.009, 0.013]).rotation.y = s * -0.22;
+  // Twin clean symmetrical arching black hydraulic brake cables curving gracefully over tire.
+  wire(
+    cockpitBars,
+    blackMat,
+    [
+      [s * 0.23, 0.034, -0.02],
+      [s * 0.14, 0.098, -0.095],
+      [s * 0.032, 0.092, -0.145],
+      [-s * 0.036, 0.022, -0.115],
+      [-s * 0.052, -0.14, -0.08],
+    ],
+    0.0038
+  );
+  wire(
+    cockpitBars,
+    blackMat,
+    [
+      [s * 0.22, 0.02, -0.018],
+      [s * 0.125, 0.056, -0.085],
+      [s * 0.018, 0.032, -0.13],
+      [-s * 0.038, -0.085, -0.11],
+    ],
+    0.0034
+  );
+}
+// Center stem, faceplate & circular top cap.
+box(cockpitBars, darkMat, [0, -0.02, 0.032], [0.056, 0.048, 0.11]);
+tube(cockpitBars, metalMat, [0, 0.005, 0.055], [0, 0.02, 0.055], 0.022, 0.022, 16);
+// Iconic round matte-black bike bell tucked left of stem (exact match to photo-1..5!).
+ball(cockpitBars, blackMat, [-0.105, 0.034, 0.01], [0.027, 0.025, 0.027]);
+box(cockpitBars, blackMat, [-0.105, 0.012, 0.01], [0.014, 0.026, 0.016]);
+// Fork crown + stanchions tucked low below stem.
+box(cockpitBars, blackMat, [0, -0.15, -0.05], [0.15, 0.03, 0.045]);
+for (const s of [-1, 1]) {
+  tube(cockpitBars, darkMat, [s * 0.065, -0.15, -0.05], [s * 0.065, -0.45, -0.22], 0.02);
+}
+
+// Seamless sculpted bare tanned hands, curved wrists & tapered forearms (zero cylinder seam!).
+for (const s of [-1, 1]) {
+  const hand = grp(cockpitBars);
+  hand.position.set(s * 0.365, 0.026, 0.044);
+  hand.rotation.y = s * -0.14;
+  // Single continuous smoothly tapered forearm-to-wrist tube blending straight into palm.
+  taperedTube(
+    hand,
+    skinMat,
+    [
+      [s * 0.27, -0.195, 0.54],
+      [s * 0.11, -0.072, 0.23],
+      [s * 0.028, -0.014, 0.075],
+      [0.0, 0.005, 0.018],
+    ],
+    0.058,
+    0.036,
+    20,
+    14
+  );
+  // Sculpted flattened palm & rounded knuckles.
+  ball(hand, skinMat, [0, 0.006, 0.018], [0.054, 0.032, 0.056], false);
+  // 4 organic curled fingers wrapping cleanly over grip & brake lever.
+  for (let f = 0; f < 4; f++) {
+    const fx = s * (-0.025 + f * 0.021);
+    const len = f === 0 ? 0.054 : f === 1 ? 0.06 : f === 2 ? 0.056 : 0.048;
+    ball(hand, skinMat, [fx, 0.017, -0.014], [0.0135, 0.0135, 0.017], false);
+    tube(hand, skinMat, [fx, 0.018, -0.012], [fx, -0.015, -0.012 - len * 0.65], 0.0125, 0.0108, 8, false);
+    ball(hand, skinMat, [fx, -0.015, -0.012 - len * 0.65], [0.0108, 0.0108, 0.011], false);
+    tube(
+      hand,
+      skinMat,
+      [fx, -0.015, -0.012 - len * 0.65],
+      [fx, -0.032, -0.012 - len * 0.28],
+      0.0105,
+      0.009,
+      8,
+      false
+    );
+  }
+  // Opposable inward-pointing thumb tucked gracefully over top inner end of grip.
+  ball(hand, skinMat, [-s * 0.038, 0.012, 0.012], [0.017, 0.014, 0.017], false);
+  tube(hand, skinMat, [-s * 0.038, 0.012, 0.012], [-s * 0.066, 0.028, -0.014], 0.014, 0.0115, 8, false);
+  ball(hand, skinMat, [-s * 0.066, 0.028, -0.014], [0.012, 0.0115, 0.013], false);
+}
+
+// Sleek knobby matte-black front MTB tire centered straight out between brake cables!
+const cockpitWheel = grp(cockpitBars);
+cockpitWheel.position.set(0, -0.255, -0.32);
+const cTire = addMesh(cockpitWheel, new T.TorusGeometry(0.325, 0.031, 10, 48), rubberMat, [0, 0, 0], false, true);
+cTire.rotation.y = PI / 2;
+for (let i = 0; i < 48; i++) {
+  const a = (i * TAU) / 48;
+  const side = i % 2 === 0 ? 1 : -1;
+  box(cockpitWheel, rubberMat, [0, 0.355 * cos(a), 0.355 * sin(a)], [0.026, 0.016, 0.026], false).rotation.x = a;
+  box(cockpitWheel, blackMat, [side * 0.021, 0.352 * cos(a), 0.352 * sin(a)], [0.018, 0.017, 0.022], false).rotation.x = a;
+}
 cockpit.visible = false;
 
-// ---------- Soft Volumetric Billboard Dust Sprites & Ground-Aligned Tire Skid Marks ----------
-const MAX_DUST = 140;
+// ---------- Pooled Golden Dust Sprites & Feathered Skid Tracks ----------
+const MAX_DUST = 160;
 const dustInst = new T.InstancedMesh(
-  new T.PlaneGeometry(0.95, 0.95),
-  new T.MeshLambertMaterial({
-    map: dustTex,
-    transparent: true,
-    opacity: 0.78,
-    depthWrite: false,
-  }),
+  new T.PlaneGeometry(1.1, 1.1),
+  new T.MeshLambertMaterial({ map: dustTex, transparent: true, opacity: 0.72, depthWrite: false }),
   MAX_DUST
 );
 dustInst.frustumCulled = false;
 scene.add(dustInst);
 const dustPool = Array.from({ length: MAX_DUST }, () => ({
-  active: false,
-  x: 0,
-  y: -999,
-  z: 0,
-  vx: 0,
-  vy: 0,
-  vz: 0,
-  age: 0,
-  life: 1,
-  size: 1,
+  active: false, x: 0, y: -999, z: 0, vx: 0, vy: 0, vz: 0, age: 0, life: 1, size: 1,
 }));
 let dustCursor = 0;
 const dummyObj = new T.Object3D();
@@ -1613,34 +1407,21 @@ for (let i = 0; i < MAX_DUST; i++) {
 }
 dustInst.instanceMatrix.needsUpdate = true;
 
-function spawnDust(x, y, z, vx, vy, vz, size = 1, life = 0.72) {
+function spawnDust(x, y, z, vx, vy, vz, size = 1, life = 0.75) {
   const d = dustPool[dustCursor];
   dustCursor = (dustCursor + 1) % MAX_DUST;
   d.active = true;
-  d.x = x;
-  d.y = y;
-  d.z = z;
-  d.vx = vx;
-  d.vy = vy;
-  d.vz = vz;
-  d.age = 0;
-  d.life = life;
-  d.size = size;
+  d.x = x; d.y = y; d.z = z;
+  d.vx = vx; d.vy = vy; d.vz = vz;
+  d.age = 0; d.life = life; d.size = size;
 }
 
 const MAX_SKIDS = 120;
-const skidGeo = new T.PlaneGeometry(0.24, 0.9);
+const skidGeo = new T.PlaneGeometry(0.22, 0.9);
 skidGeo.rotateX(-PI / 2);
 const skidInst = new T.InstancedMesh(
   skidGeo,
-  new T.MeshBasicMaterial({
-    map: skidTex,
-    transparent: true,
-    opacity: 0.85,
-    depthWrite: false,
-    polygonOffset: true,
-    polygonOffsetFactor: -2,
-  }),
+  new T.MeshBasicMaterial({ map: skidTex, transparent: true, opacity: 0.75, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2 }),
   MAX_SKIDS
 );
 skidInst.frustumCulled = false;
@@ -1655,21 +1436,19 @@ for (let i = 0; i < MAX_SKIDS; i++) {
 }
 skidInst.instanceMatrix.needsUpdate = true;
 
-const skidUp = V(0, 1, 0);
-const skidNorm = V();
-const skidFwd = V();
-const skidRight = V();
-const skidMat4 = new T.Matrix4();
-
-function spawnSkid(x, y, z, yaw) {
+const skNorm = V();
+const skFwd = V();
+const skRight = V();
+const skMat4 = new T.Matrix4();
+function spawnSkid(x, z, yaw) {
   const surf = sampleSurface(x, z);
-  skidNorm.set(surf.nx, surf.ny, surf.nz).normalize();
-  skidFwd.set(-sin(yaw), 0, -cos(yaw));
-  skidRight.crossVectors(skidFwd, skidNorm).normalize();
-  skidFwd.crossVectors(skidNorm, skidRight).normalize();
-  skidMat4.makeBasis(skidRight, skidNorm, skidFwd);
-  dummyObj.position.set(x, surf.y + 0.035, z);
-  dummyObj.quaternion.setFromRotationMatrix(skidMat4);
+  skNorm.set(surf.nx, surf.ny, surf.nz).normalize();
+  skFwd.set(-sin(yaw), 0, -cos(yaw));
+  skRight.crossVectors(skFwd, skNorm).normalize();
+  skFwd.crossVectors(skNorm, skRight).normalize();
+  skMat4.makeBasis(skRight, skNorm, skFwd);
+  dummyObj.position.set(x, surf.y + 0.04, z);
+  dummyObj.quaternion.setFromRotationMatrix(skMat4);
   dummyObj.scale.set(1, 1, 1);
   dummyObj.updateMatrix();
   skidInst.setMatrixAt(skidCursor, dummyObj.matrix);
@@ -1692,12 +1471,10 @@ function updateDust(dt) {
       dustInst.setMatrixAt(i, dummyObj.matrix);
       continue;
     }
-    d.x += d.vx * dt;
-    d.y += d.vy * dt;
-    d.z += d.vz * dt;
-    d.vy -= 1.05 * dt;
+    d.x += d.vx * dt; d.y += d.vy * dt; d.z += d.vz * dt;
+    d.vy -= 0.9 * dt;
     const t = d.age / d.life;
-    const sc = d.size * (0.55 + t * 1.65) * (1 - t * t);
+    const sc = d.size * (0.65 + t * 1.9) * (1 - t * t);
     dummyObj.position.set(d.x, d.y, d.z);
     dummyObj.quaternion.copy(cam.quaternion);
     dummyObj.scale.set(sc, sc, sc);
@@ -1707,146 +1484,81 @@ function updateDust(dt) {
   if (dirty) dustInst.instanceMatrix.needsUpdate = true;
 }
 
-// ---------- Game State, Modes, Controls & Auto-Fading Hint ----------
+// ---------- Game State, Controls, Virtual Thumbstick & Zero-Clutter Flow ----------
 const sound = new SoundEngine();
 const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
-let mode = 'home';
-let gameKind = 'solo';
-let pack = [];
+let mode = 'home'; // home | ride | pause | finish
+let player = createRider(0, false, 0);
+let rival = createRider(1, true, 18);
+let playerStarted = false;
+let camMode = CAP_CAM; // 0: First-Person POV (default!), 1: Chase Cam
 let keys = {};
-let jumpQueued = [false, false];
-let camMode = CAP_CAM;
-let elapsed = 0;
-let count = 0;
+let touchSteer = 0;
+let touchThrottle = 0; // +1 forward, -1 brake
+let jumpQueued = false;
+let jumpHeldTouch = false;
 let clock = 0;
-let bestTime = 0;
+let elapsed = 0;
+let ridingTime = 0;
 const learnedSet = new Set();
 let learnedDone = false;
-let ridingTime = 0;
-const camPos = [V(-4, 4, 8), V(4, 4, 8)];
-const camLook = [V(0, 1, -10), V(0, 1, -10)];
-
-try {
-  bestTime = Number(localStorage.skybreakV2Best1600) || 0;
-} catch {}
-
-const fmt = t => {
-  const cs = Math.round(t * 100);
-  const m = floor(cs / 6000);
-  const s = ((cs % 6000) / 100).toFixed(2).padStart(5, '0');
-  return `${m}:${s}`;
-};
+const chasePos = V();
+const chaseLook = V();
 
 function resize() {
   const w = window.innerWidth;
   const h = window.innerHeight;
-  const split = gameKind === 'duo';
-  cam.aspect = w / h / (split ? 2 : 1);
+  cam.aspect = w / h;
   cam.updateProjectionMatrix();
-  const dpr = CAP_MODE ? 1 : min(window.devicePixelRatio || 1, 1.5);
-  renderer.setPixelRatio(dpr);
+  renderer.setPixelRatio(CAP_MODE ? 1 : min(window.devicePixelRatio || 1, 1.5));
   renderer.setSize(w, h);
-  postTarget.setSize(
-    max(1, floor(renderer.domElement.width / (split ? 2 : 1))),
-    max(1, renderer.domElement.height)
-  );
+  postTarget.setSize(max(1, renderer.domElement.width), max(1, renderer.domElement.height));
 }
 resize();
 window.addEventListener('resize', resize);
 
-function updateRecord() {
-  $('record').textContent = bestTime ? `BEST  ${fmt(bestTime)}` : '';
-}
-
-function showState(m) {
+function setMode(m) {
   mode = m;
   keys = {};
-  jumpQueued = [false, false];
+  touchSteer = 0;
+  touchThrottle = 0;
+  jumpQueued = false;
+  jumpHeldTouch = false;
   const isRide = m === 'ride';
-  document.body.classList.toggle('split', gameKind === 'duo' && isRide);
-  document.body.classList.toggle('riding', isRide);
+  document.body.classList.toggle('playing', isRide);
   $('cover').hidden = m !== 'home';
   $('hud').hidden = !isRide;
-  $('camera').hidden = !isRide;
-  $('pause').hidden = !isRide;
-  $('panel').hidden = m === 'home' || isRide;
+  $('pauseBtn').hidden = !isRide;
+  $('camBtn').hidden = !isRide;
+  $('panel').hidden = m !== 'pause' && m !== 'finish';
   if (!isRide) sound.silence();
-  updateRecord();
 }
 
-function openPanel(m, sub, title, bodyHtml, primaryText, onPrimary, secondaryText = 'Main menu', onSecondary = goHome) {
-  showState(m);
-  $('sub').textContent = sub;
-  $('title').textContent = title;
-  $('info').innerHTML = bodyHtml;
-  $('go').textContent = primaryText;
-  $('go').onclick = onPrimary;
-  $('back').textContent = secondaryText;
-  $('back').onclick = onSecondary;
+function snapCamera() {
+  const fx = -sin(player.yaw);
+  const fz = -cos(player.yaw);
+  chasePos.set(player.wx - fx * 6.0, player.wy + 3.0, player.wz - fz * 6.0);
+  chaseLook.set(player.wx + fx * 12, player.wy + 1.0, player.wz + fz * 12);
 }
 
-function goHome() {
-  gameKind = 'solo';
-  pack = [];
-  resize();
-  showState('home');
-}
-
-function controlsHtml() {
-  if (gameKind === 'duo') {
-    return (
-      '<strong>Player 1:</strong> W pedal · S brake/drift · A/D steer · Space jump/flip · Shift manual<br>' +
-      '<strong>Player 2:</strong> ↑ pedal · ↓ brake/drift · ←/→ steer · / jump/flip · Right Shift manual<br><br>' +
-      'C cycles camera view · R resets to checkpoint · Esc pauses.'
-    );
+function startRide(startS = 0, rivalOffset = 18) {
+  player = createRider(0, false, startS);
+  rival = createRider(1, true, min(COURSE_LEN - 10, startS + rivalOffset));
+  playerStarted = CAP_SPEED > 0;
+  if (CAP_SPEED > 0) {
+    player.v = CAP_SPEED;
+    player.vx = -sin(player.yaw) * CAP_SPEED;
+    player.vz = -cos(player.yaw) * CAP_SPEED;
+    rival.v = CAP_SPEED * 0.96;
+    rival.vx = -sin(rival.yaw) * rival.v;
+    rival.vz = -cos(rival.yaw) * rival.v;
   }
-  return (
-    'Full manual control — the bike starts stopped at the summit.<br><br>' +
-    '<strong>W / ↑</strong> Pedal &nbsp;·&nbsp; <strong>S / ↓</strong> Brake (steer to drift)<br>' +
-    '<strong>A / D</strong> or <strong>← / →</strong> Steer &nbsp;·&nbsp; <strong>Space</strong> Jump (hold mid-air to flip)<br>' +
-    '<strong>Shift</strong> Manual / Wheelie &nbsp;·&nbsp; <strong>C</strong> Camera &nbsp;·&nbsp; <strong>R</strong> Respawn'
-  );
-}
-
-function placeRiderAt(p, sPos, latPos = 0) {
-  const { wx, wz } = trailToWorld(sPos, latPos);
-  const surf = sampleSurface(wx, wz);
-  p.wx = wx;
-  p.wy = surf.y;
-  p.wz = wz;
-  p.s = surf.s;
-  p.lat = surf.lat;
-  p.yaw = trailYaw(sPos);
-  p.pitch = 0;
-  p.roll = 0;
-  p.v = p.vx = p.vy = p.vz = 0;
-  p.air = 0;
-  p.surface = surf.surface;
-  p.onBridge = surf.onBridge;
-  const fx = -sin(p.yaw);
-  const fz = -cos(p.yaw);
-  if (p.slot < 2) {
-    camPos[p.slot].set(p.wx - fx * 6.2, max(p.wy + 3.25, terrainYFromTrail(p.s - 5, p.lat) + 1.5), p.wz - fz * 6.2);
-    camLook[p.slot].set(p.wx + fx * 12, p.wy + 1.0, p.wz + fz * 12);
-  }
-}
-
-function startGame(kind = 'solo') {
-  gameKind = kind;
-  const total = kind === 'solo' ? 1 : kind === 'duo' ? 2 : 4;
-  pack = Array.from({ length: total }, (_, i) => createRider(i, total, kind === 'race' && i > 0));
-  if (CAP_MODE && CAP_S > 0 && kind === 'solo') placeRiderAt(pack[0], CAP_S, 0);
   elapsed = 0;
-  count = kind === 'solo' ? 0 : 3;
   ridingTime = 0;
   learnedSet.clear();
   learnedDone = false;
   $('hint').classList.remove('learned');
-  $('hint').hidden = kind === 'duo';
-
-  for (const cf of checkpointFlags) {
-    cf.mat.color.setHex(0xc4412d);
-  }
+  snapCamera();
   for (let i = 0; i < MAX_SKIDS; i++) {
     dummyObj.position.set(0, -999, 0);
     dummyObj.scale.set(0, 0, 0);
@@ -1854,417 +1566,271 @@ function startGame(kind = 'solo') {
     skidInst.setMatrixAt(i, dummyObj.matrix);
   }
   skidInst.instanceMatrix.needsUpdate = true;
-
-  pack.forEach((p, i) => {
-    const fx = -sin(p.yaw);
-    const fz = -cos(p.yaw);
-    if (i < 2) {
-      camPos[i].set(p.wx - fx * 6.3, p.wy + 3.15, p.wz - fz * 6.3);
-      camLook[i].set(p.wx + fx * 12, p.wy + 1.0, p.wz + fz * 12);
-    }
-  });
-
-  resize();
   sound.unlock();
-  if (count > 0) sound.countdown(false);
-  showState('ride');
+  setMode('ride');
+}
+
+function openModal(sub, title, bodyHtml, goLabel, goFn, altLabel, altFn) {
+  $('mSub').textContent = sub;
+  $('mTitle').textContent = title;
+  $('mBody').innerHTML = bodyHtml;
+  $('mGo').textContent = goLabel;
+  $('mGo').onclick = goFn;
+  $('mAlt').textContent = altLabel;
+  $('mAlt').onclick = altFn;
+  setMode(sub === 'Paused' ? 'pause' : 'finish');
 }
 
 function togglePause() {
   if (mode === 'ride') {
-    openPanel('pause', 'Paused', 'Take a breather', controlsHtml(), 'Resume', () => showState('ride'));
+    openModal(
+      'Paused',
+      'Skybreak',
+      '<strong>W / ↑</strong> Faster &nbsp;·&nbsp; <strong>S / ↓</strong> Brake (steer to drift)<br>' +
+        '<strong>A / D</strong> or <strong>← / →</strong> Steer &nbsp;·&nbsp; <strong>Space</strong> Jump / hold to flip<br>' +
+        '<strong>C</strong> Camera &nbsp;·&nbsp; <strong>R</strong> Respawn &nbsp;·&nbsp; <strong>M</strong> Sound',
+      'Resume',
+      () => setMode('ride'),
+      'Restart',
+      () => startRide(0)
+    );
   } else if (mode === 'pause') {
-    showState('ride');
+    setMode('ride');
   }
 }
 
-function handleFinish(winnerIdx) {
-  sound.finish();
-  const p = pack[0];
-  const isNewBest = gameKind === 'solo' && (!bestTime || elapsed < bestTime);
-  if (isNewBest) {
-    bestTime = elapsed;
-    try {
-      localStorage.skybreakV2Best1600 = String(elapsed);
-    } catch {}
-  }
-  if (gameKind === 'solo') {
-    openPanel(
-      'finish',
-      isNewBest ? 'New personal best' : 'Run complete',
-      fmt(elapsed),
-      `Score: <strong>${Math.round(p.score)}</strong> &nbsp;·&nbsp; Top speed: <strong>${Math.round(p.maxSpeed * 3.6)} km/h</strong><br>` +
-        `Backflips: <strong>${p.flips}</strong> &nbsp;·&nbsp; Crashes: <strong>${p.crashes}</strong>`,
-      'Ride again',
-      () => startGame('solo')
-    );
-  } else if (gameKind === 'race') {
-    const rank = 1 + pack.filter(r => r.s > p.s).length;
-    const labels = ['', '1st Place', '2nd Place', '3rd Place', '4th Place'];
-    openPanel(
-      'finish',
-      winnerIdx === 0 ? 'Victory' : 'Race complete',
-      labels[rank] || `${rank}th`,
-      `Time: <strong>${fmt(elapsed)}</strong> &nbsp;·&nbsp; Score: <strong>${Math.round(p.score)}</strong><br>` +
-        `Top speed: <strong>${Math.round(p.maxSpeed * 3.6)} km/h</strong> &nbsp;·&nbsp; Backflips: <strong>${p.flips}</strong>`,
-      'Race again',
-      () => startGame('race')
-    );
-  } else {
-    openPanel(
-      'finish',
-      'Split-screen finish',
-      `Player ${winnerIdx + 1} wins`,
-      `Time: <strong>${fmt(elapsed)}</strong><br>P1 flips: ${pack[0].flips} &nbsp;·&nbsp; P2 flips: ${pack[1].flips}`,
-      'Rematch',
-      () => startGame('duo')
-    );
-  }
-}
+function readInput() {
+  const kLeft = !!(keys.a || keys.arrowleft);
+  const kRight = !!(keys.d || keys.arrowright);
+  const kPedal = !!(keys.w || keys.arrowup);
+  const kBrake = !!(keys.s || keys.arrowdown);
+  const steer = clamp((kLeft ? 1 : 0) - (kRight ? 1 : 0) + touchSteer, -1, 1);
+  const pedal = kPedal || touchThrottle > 0.22;
+  const brake = kBrake || touchThrottle < -0.25;
+  const jumpHeld = !!(keys[' '] || jumpHeldTouch);
+  const jump = jumpQueued;
+  jumpQueued = false;
 
-function readHumanInput(i) {
-  const isP2 = gameKind === 'duo' && i === 1;
-  const dualAllow = gameKind !== 'duo';
-  const held = (a, b) => !!(isP2 ? keys[b] : keys[a] || (dualAllow && keys[b]));
-
-  const left = held('a', 'arrowleft');
-  const right = held('d', 'arrowright');
-  const pedal = held('w', 'arrowup');
-  const brake = held('s', 'arrowdown');
-  const jumpHeld = !!(isP2 ? keys['/'] : keys[' ']);
-  const wheelie = isP2 ? !!keys.shiftRight : !!(keys.shift || keys.shiftLeft || (dualAllow && keys.shiftRight));
-  const jump = jumpQueued[i];
-  jumpQueued[i] = false;
-
-  if (i === 0 && !learnedDone) {
-    if (pedal) learnedSet.add('pedal');
-    if (left || right) learnedSet.add('steer');
-    if (brake || jumpHeld) learnedSet.add('action');
-    if (learnedSet.size >= 3 || ridingTime > 12) {
+  if (pedal || brake || abs(steer) > 0.1 || jump) playerStarted = true;
+  if (!learnedDone) {
+    if (pedal) learnedSet.add('p');
+    if (abs(steer) > 0.1) learnedSet.add('s');
+    if (brake || jumpHeld) learnedSet.add('a');
+    if (learnedSet.size >= 3 || ridingTime > 9) {
       learnedDone = true;
       $('hint').classList.add('learned');
     }
   }
-
-  return {
-    steer: (left ? 1 : 0) - (right ? 1 : 0),
-    pedal,
-    brake,
-    jump,
-    jumpHeld,
-    wheelie,
-  };
+  return { steer, pedal, brake, jump, jumpHeld, wheelie: false };
 }
 
-function processEvents(p, i) {
-  const isPrimary = i === 0 || gameKind === 'duo';
+function emitEvents(p, isPlayer) {
   for (const ev of p.events) {
-    if (ev.type === 'jump' && isPrimary) sound.jump();
-    else if (ev.type === 'land') {
-      if (isPrimary && ev.hit > 2.2) sound.land(ev.hit);
-      if (ev.hit > 2.4) {
-        const count = min(12, floor(ev.hit * 1.15));
-        for (let k = 0; k < count; k++) {
-          spawnDust(
-            p.wx + (rand() - 0.5) * 0.75,
-            p.wy + 0.18,
-            p.wz + (rand() - 0.5) * 0.75,
-            (rand() - 0.5) * 2.8,
-            0.7 + rand() * 1.8,
-            (rand() - 0.5) * 2.8,
-            0.95 + rand() * 0.65,
-            0.6 + rand() * 0.35
-          );
-        }
-      }
-    } else if (ev.type === 'bump' && isPrimary) sound.bump();
-    else if (ev.type === 'crash') {
-      if (isPrimary) sound.crash();
-      for (let k = 0; k < 20; k++) {
-        spawnDust(
-          p.wx + (rand() - 0.5) * 1.1,
-          p.wy + 0.35,
-          p.wz + (rand() - 0.5) * 1.1,
-          (rand() - 0.5) * 5.2,
-          1.2 + rand() * 3.0,
-          (rand() - 0.5) * 5.2,
-          1.25 + rand() * 0.9,
-          0.9 + rand() * 0.45
+    if (isPlayer) {
+      if (ev.type === 'jump') sound.jump();
+      else if (ev.type === 'land' && ev.hit > 2.2) sound.land(ev.hit);
+      else if (ev.type === 'bump') sound.bump();
+      else if (ev.type === 'crash') sound.crash();
+      else if (ev.type === 'trick') sound.trick();
+      else if (ev.type === 'finish') {
+        sound.finish();
+        const mins = floor(elapsed / 60);
+        const secs = (elapsed % 60).toFixed(2).padStart(5, '0');
+        openModal(
+          'Finish',
+          `${mins}:${secs}`,
+          `Flips: <strong>${player.flips}</strong> &nbsp;·&nbsp; Crashes: <strong>${player.crashes}</strong>`,
+          'Ride again',
+          () => startRide(0),
+          'Menu',
+          () => setMode('home')
         );
       }
-    } else if (ev.type === 'trick' && isPrimary) sound.trick();
-    else if (ev.type === 'checkpoint') {
-      if (isPrimary) sound.checkpoint();
-      const gate = checkpointFlags.find(cf => cf.index === ev.index - 1);
-      if (gate) gate.mat.color.setHex(0xd2a83c);
+    }
+    if (ev.type === 'crash' || (ev.type === 'land' && ev.hit > 2.8)) {
+      const n = ev.type === 'crash' ? 16 : 8;
+      for (let k = 0; k < n; k++) {
+        spawnDust(
+          p.wx + (rand() - 0.5) * 0.9,
+          p.wy + 0.25,
+          p.wz + (rand() - 0.5) * 0.9,
+          (rand() - 0.5) * 4.2,
+          0.9 + rand() * 2.2,
+          (rand() - 0.5) * 4.2,
+          0.95 + rand() * 0.65,
+          0.7 + rand() * 0.35
+        );
+      }
     }
   }
 }
 
 function tickSim(dt) {
-  if (count > 0) {
-    const prevCeil = Math.ceil(count);
-    count = max(0, count - dt);
-    const curCeil = Math.ceil(count);
-    if (curCeil !== prevCeil) sound.countdown(curCeil === 0);
-    return;
-  }
-
   elapsed += dt;
-  if (pack[0] && pack[0].v > 1) ridingTime += dt;
+  const inp = readInput();
+  stepRider(player, inp, dt);
+  emitEvents(player, true);
+  if (player.v > 1) ridingTime += dt;
 
-  let winner = -1;
-  for (let i = 0; i < pack.length; i++) {
-    const p = pack[i];
-    const input = p.isAI ? aiControl(p, dt) : readHumanInput(i);
-    stepRider(p, input, dt);
-    processEvents(p, i);
+  // Rival stays stopped on the summit trail until player starts riding!
+  if (playerStarted && !rival.finished) {
+    stepRider(rival, aiControl(rival, dt, player.s), dt);
+    emitEvents(rival, false);
+  }
 
-    if (p.air <= 0 && !p.crashed && p.v > 2.5) {
-      const fx = -sin(p.yaw);
-      const fz = -cos(p.yaw);
-      const backX = p.wx - fx * 0.6;
-      const backZ = p.wz - fz * 0.6;
-      if (p.drifting || (p.braking && p.v > 7.2)) {
-        skidDistAcc += p.v * dt;
-        if (skidDistAcc > 0.42) {
+  for (const r of [player, rival]) {
+    if (r.air <= 0 && !r.crashed && r.v > 3.0) {
+      const fx = -sin(r.yaw);
+      const fz = -cos(r.yaw);
+      const bx = r.wx - fx * 0.58;
+      const bz = r.wz - fz * 0.58;
+      if (r.drifting || (r.braking && r.v > 7.5)) {
+        skidDistAcc += r.v * dt;
+        if (skidDistAcc > 0.45) {
           skidDistAcc = 0;
-          spawnSkid(backX, p.wy, backZ, p.yaw);
+          spawnSkid(bx, bz, r.yaw);
         }
-        if (rand() < 0.78) {
-          spawnDust(
-            backX + (rand() - 0.5) * 0.3,
-            p.wy + 0.16,
-            backZ + (rand() - 0.5) * 0.3,
-            -p.vx * 0.16 + (rand() - 0.5) * 1.3,
-            0.5 + rand() * 1.1,
-            -p.vz * 0.16 + (rand() - 0.5) * 1.3,
-            0.85 + rand() * 0.55,
-            0.6 + rand() * 0.3
-          );
+        if (rand() < 0.85) {
+          spawnDust(bx + (rand() - 0.5) * 0.3, r.wy + 0.18, bz + (rand() - 0.5) * 0.3, (rand() - 0.5) * 1.4, 0.5 + rand() * 1.1, (rand() - 0.5) * 1.4, 0.9 + rand() * 0.65, 0.72);
         }
-      } else if (p.surface === 'dirt' && p.v > 13 && rand() < 0.28) {
-        spawnDust(
-          backX + (rand() - 0.5) * 0.24,
-          p.wy + 0.12,
-          backZ + (rand() - 0.5) * 0.24,
-          -p.vx * 0.1 + (rand() - 0.5) * 0.8,
-          0.35 + rand() * 0.65,
-          -p.vz * 0.1 + (rand() - 0.5) * 0.8,
-          0.52 + rand() * 0.35,
-          0.48 + rand() * 0.22
-        );
-      }
-    }
-
-    if (p.finished && winner < 0) winner = i;
-  }
-
-  // Soft lateral separation in multi-rider modes.
-  for (let i = 0; i < pack.length; i++) {
-    for (let j = i + 1; j < pack.length; j++) {
-      const a = pack[i];
-      const b = pack[j];
-      if (abs(a.air - b.air) > 0.9 || a.crashed || b.crashed) continue;
-      const dx = a.wx - b.wx;
-      const dz = a.wz - b.wz;
-      const d = Math.hypot(dx, dz);
-      if (d > 0.01 && d < 0.92) {
-        const push = (0.92 - d) * 0.5;
-        a.wx += (dx / d) * push;
-        a.wz += (dz / d) * push;
-        b.wx -= (dx / d) * push;
-        b.wz -= (dz / d) * push;
+      } else if (r.surface === 'dirt' && r.v > 10 && rand() < (r.isAI ? 0.55 : 0.25)) {
+        spawnDust(bx + (rand() - 0.5) * 0.25, r.wy + 0.15, bz + (rand() - 0.5) * 0.25, (rand() - 0.5) * 1.0, 0.35 + rand() * 0.7, (rand() - 0.5) * 1.0, 0.75 + rand() * 0.45, 0.65);
       }
     }
   }
 
-  if (winner >= 0) handleFinish(winner);
+  $('tip').textContent = player.flash > 0 ? player.msg : '';
+  $('tip').classList.toggle('danger', player.crashed);
 }
 
-// ---------- Rendering & Dynamic Cameras ----------
-function renderView(viewIdx, dt) {
-  const isMenu = mode === 'home' || mode === 'help';
-  const r = pack[viewIdx] || createRider(0, 1, false);
-  const split = gameKind === 'duo' && mode === 'ride';
-  const usePOV = !isMenu && !split && camMode === 1 && !r.flipping && !r.crashed;
+// ---------- Rendering ----------
+function renderFrame(dt) {
+  const isMenu = mode === 'home';
+  const r = isMenu ? player : player;
+  const usePOV = !isMenu && camMode === 0 && !r.flipping && !r.crashed;
 
-  bikes.forEach((b, i) => {
-    const p = isMenu ? (i === 0 ? r : null) : pack[i];
-    const vis = !!p && !(usePOV && i === viewIdx) && abs(p.s - r.s) < 220;
-    b.root.visible = vis;
-    if (!vis) return;
-    b.root.position.set(p.wx, p.wy + 0.02, p.wz);
-    b.root.rotation.order = 'YXZ';
-    const flipPitch = p.flipping ? p.flipAngle : 0;
-    b.root.rotation.set(
-      p.pitch + p.wheelie * 0.85 + flipPitch,
-      p.yaw + p.driftSlip * 0.25 + p.whip,
-      p.roll,
+  // Animate cheering spectator arms (negative sign swings outward cleanly away from head!).
+  for (const s of specArmGroups) {
+    s.arm.rotation.z = -s.side * (0.36 + 0.2 * sin(clock * 6.5 + s.phase));
+  }
+
+  // Place player & rival bike meshes.
+  playerBikeModel.root.visible = !usePOV && !isMenu;
+  if (playerBikeModel.root.visible) {
+    playerBikeModel.root.position.set(player.wx, player.wy + 0.02, player.wz);
+    playerBikeModel.root.rotation.order = 'YXZ';
+    playerBikeModel.root.rotation.set(
+      player.pitch + player.wheelie * 0.8 + (player.flipping ? player.flipAngle : 0),
+      player.yaw + player.driftSlip * 0.24 + player.whip,
+      player.roll,
       'YXZ'
     );
-    b.animate(p, isMenu ? 0.008 * sin(clock * 2) : 0);
-  });
+    playerBikeModel.animate(player);
+  }
+  rivalBikeModel.root.visible = abs(rival.s - r.s) < 320;
+  if (rivalBikeModel.root.visible) {
+    rivalBikeModel.root.position.set(rival.wx, rival.wy + 0.02, rival.wz);
+    rivalBikeModel.root.rotation.order = 'YXZ';
+    rivalBikeModel.root.rotation.set(rival.pitch, rival.yaw + rival.driftSlip * 0.25, rival.roll, 'YXZ');
+    rivalBikeModel.animate(rival);
+  }
 
   cockpit.visible = usePOV;
   if (isMenu) {
-    const drift = reducedMotion.matches ? 0 : sin(clock * 0.26);
-    cam.fov = cam.aspect < 0.85 ? 62 : 50;
-    cam.position.set(-2.75 + drift * 0.25, 2.22, 3.25);
-    cam.lookAt(0.18, 0.96, -4.2);
+    const p0 = trailToWorld(2, pathOffset(2) - 2.0);
+    const y0 = terrainYFromTrail(2, pathOffset(2) - 2.0);
+    const pLook = trailToWorld(95, pathOffset(95) + 22);
+    const yLook = terrainYFromTrail(95, pathOffset(95)) - 26;
+    const sway = reducedMotion.matches ? 0 : sin(clock * 0.22);
+    cam.fov = 66;
+    cam.position.set(p0.wx + sway * 1.2, y0 + 11.8, p0.wz);
+    cam.lookAt(pLook.wx, yLook, pLook.wz);
   } else if (usePOV) {
-    cam.fov = 72 + clamp(r.v * 0.34, 0, 12);
+    cam.fov = 74 + clamp(r.v * 0.32, 0, 12);
     const fx = -sin(r.yaw);
     const fz = -cos(r.yaw);
     const rx = cos(r.yaw);
     const rz = -sin(r.yaw);
-    const eyeY = r.wy + 1.56 + r.suspRear * 0.65;
-    cam.position.set(r.wx - fx * 0.05, eyeY, r.wz - fz * 0.05);
+    const eyeY = r.wy + 1.72 + r.suspRear * 0.6;
+    cam.position.set(r.wx - fx * 0.06, eyeY, r.wz - fz * 0.06);
     cam.lookAt(
-      r.wx + fx * 12 + rx * r.steerAngle * 2.2,
-      eyeY + Math.tan(r.pitch) * 12 - 1.38,
-      r.wz + fz * 12 + rz * r.steerAngle * 2.2
+      r.wx + fx * 14 + rx * r.steerAngle * 2.5,
+      eyeY + Math.tan(r.pitch) * 14 - 2.95,
+      r.wz + fz * 14 + rz * r.steerAngle * 2.5
     );
-    if (!reducedMotion.matches) cam.rotation.z += r.roll * 0.3;
+    if (!reducedMotion.matches) cam.rotation.z += r.roll * 0.38;
     cockpit.position.copy(cam.position);
     cockpit.quaternion.copy(cam.quaternion);
-    cockpitSteer.rotation.y = r.steerAngle * 0.72;
-    cockpitSteer.position.y = -1.28 + r.suspFront * 0.45;
+    cockpitBars.rotation.y = r.steerAngle * 0.55;
+    cockpitBars.position.y = -0.39 + r.suspFront * 0.4;
     cockpitWheel.rotation.x = -r.wheelAngle;
   } else {
-    const low = camMode === 2 && !split;
     const fx = -sin(r.yaw);
     const fz = -cos(r.yaw);
-    const backDist = (low ? 4.35 : 6.0) + sm((r.v - 10) / 22) * 1.35 + sm(r.air * 0.3) * 0.8;
-    const height = (low ? 2.1 : 3.2) + sm(r.air * 0.25) * 0.5;
+    const dist = 5.8 + sm((r.v - 10) / 24) * 1.2;
     const desiredPos = V(
-      r.wx - fx * backDist,
-      max(r.wy + height, terrainYFromTrail(r.s - backDist * 0.8, r.lat) + 1.45),
-      r.wz - fz * backDist
+      r.wx - fx * dist,
+      max(r.wy + 3.15, sampleSurface(r.wx - fx * dist, r.wz - fz * dist, r.s).y + 1.5),
+      r.wz - fz * dist
     );
-    const lookAhead = low ? 10 : 12.5 + r.v * 0.32;
-    const desiredLook = V(
-      r.wx + fx * lookAhead,
-      r.wy + 1.15 + Math.tan(r.pitch) * (lookAhead * 0.35),
-      r.wz + fz * lookAhead
-    );
+    const desiredLook = V(r.wx + fx * 14, r.wy + 0.7 + Math.tan(r.pitch) * 4.5, r.wz + fz * 14);
     if (r.crashed) {
-      desiredPos.set(
-        r.wx - fx * 6.8 + cos(clock) * 1.2,
-        r.wy + 3.6,
-        r.wz - fz * 6.8 + sin(clock) * 1.2
-      );
-      desiredLook.set(r.wx, r.wy + 0.6, r.wz);
+      desiredPos.set(r.wx - fx * 6.5 + cos(clock) * 1.5, r.wy + 3.4, r.wz - fz * 6.5 + sin(clock) * 1.5);
+      desiredLook.set(r.wx, r.wy + 0.5, r.wz);
     }
-    const follow = 1 - exp(-dt * 9.5);
-    const lookFollow = 1 - exp(-dt * 12);
-    camPos[viewIdx].lerp(desiredPos, follow);
-    camLook[viewIdx].lerp(desiredLook, lookFollow);
-    cam.fov = (split ? 64 : low ? 66 : 60) + clamp(r.v * 0.4, 0, 18);
-    cam.position.copy(camPos[viewIdx]);
-    cam.lookAt(camLook[viewIdx]);
-    if (!reducedMotion.matches && !r.crashed) {
-      cam.rotation.z += r.roll * 0.14;
-    }
+    chasePos.lerp(desiredPos, 1 - exp(-dt * 10));
+    chaseLook.lerp(desiredLook, 1 - exp(-dt * 12));
+    cam.fov = 66 + clamp(r.v * 0.38, 0, 15);
+    cam.position.copy(chasePos);
+    cam.lookAt(chaseLook);
+    if (!reducedMotion.matches && !r.crashed) cam.rotation.z += r.roll * 0.16;
   }
   cam.updateProjectionMatrix();
 
   sky.position.copy(cam.position);
-  sky.rotation.y = -0.105 + 0.00017 * r.s;
   sun.target.position.set(r.wx, r.wy, r.wz);
-  sun.position.copy(sun.target.position).add(V(-28, 26, -14));
+  sun.position.copy(sun.target.position).add(V(-45, 34, -22));
 
   breeze.value = clock;
-  for (const ch of terrainChunks) {
-    ch.mesh.visible = ch.midS > r.s - 95 && ch.midS < r.s + 380;
-  }
   for (const gp of grassPatches) {
-    gp.mesh.visible = gp.midS > r.s - 28 && gp.midS < r.s + 72;
+    gp.mesh.visible = gp.midS > r.s - 34 && gp.midS < r.s + 96;
   }
 
-  const rush = isMenu || reducedMotion.matches ? 0 : sm((r.v - 11) / 24) * 0.72 + abs(r.driftSlip) * 0.42;
-  const w = window.innerWidth;
-  const h = window.innerHeight;
-  if (split) {
-    renderer.setViewport(viewIdx * (w / 2), 0, w / 2, h);
-    renderer.setScissor(viewIdx * (w / 2), 0, w / 2, h);
-    renderer.setScissorTest(true);
+  const rush = isMenu || reducedMotion.matches ? 0 : sm((r.v - 12) / 22) * 0.85 + abs(r.driftSlip) * 0.45;
+  if (rush < 0.01 && abs(r.driftSlip) < 0.02) {
     renderer.render(scene, cam);
   } else {
-    renderer.setScissorTest(false);
-    renderer.setViewport(0, 0, w, h);
-    if (rush < 0.01 && abs(r.driftSlip) < 0.02) {
-      renderer.render(scene, cam);
-    } else {
-      fxUniforms.rush.value = rush;
-      fxUniforms.slide.value = r.driftSlip;
-      fxUniforms.bars.value = usePOV ? 1 : 0;
-      renderer.setRenderTarget(postTarget);
-      renderer.render(scene, cam);
-      renderer.setRenderTarget(null);
-      renderer.autoClear = false;
-      renderer.render(postScene, orthoCam);
-      renderer.autoClear = true;
-    }
+    fxUniforms.rush.value = rush;
+    fxUniforms.slide.value = r.driftSlip;
+    fxUniforms.bars.value = usePOV ? 1 : 0;
+    renderer.setRenderTarget(postTarget);
+    renderer.render(scene, cam);
+    renderer.setRenderTarget(null);
+    renderer.autoClear = false;
+    renderer.render(postScene, orthoCam);
+    renderer.autoClear = true;
   }
 }
 
-function updateHud() {
-  const p = pack[0];
-  if (!p) return;
-  $('timer').textContent = fmt(elapsed);
-  $('speed').textContent = String(Math.round(p.v * 3.6));
-  const pct = clamp((p.s / COURSE_LEN) * 100, 0, 100);
-  $('distFill').style.width = `${pct}%`;
-  $('meters').textContent = `${max(0, Math.ceil(COURSE_LEN - p.s))} M`;
-  $('score').textContent = String(Math.round(p.score));
-  $('rankBox').hidden = gameKind === 'solo';
-  if (gameKind !== 'solo') {
-    const rank = 1 + pack.filter(r => r.s > p.s).length;
-    $('rank').textContent = `${rank} / ${pack.length}`;
-  }
-  $('notice').textContent =
-    count > 0 ? String(Math.ceil(count)) : gameKind !== 'solo' && elapsed < 0.7 ? 'GO!' : p.flash > 0 ? p.msg : '';
-  $('notice').classList.toggle('danger', p.crashed);
-
-  if (gameKind === 'duo' && pack[1]) {
-    for (let i = 0; i < 2; i++) {
-      const a = pack[i];
-      const gap = a.s - pack[1 - i].s;
-      const gTxt = abs(gap) < 0.6 ? 'EVEN' : `${Math.round(abs(gap))}M ${gap > 0 ? 'AHEAD' : 'BACK'}`;
-      $('duo' + i).textContent = `P${i + 1} · ${Math.round(a.v * 3.6)} KM/H · ${gTxt}`;
-      $('duoTip' + i).textContent = a.flash > 0 ? a.msg : `${max(0, Math.ceil(COURSE_LEN - a.s))}M LEFT`;
-    }
-  }
-}
-
-// ---------- Input Wiring ----------
-$('startSolo').onclick = () => startGame('solo');
-$('startRace').onclick = () => startGame('race');
-$('startDuo').onclick = () => startGame('duo');
-$('pause').onclick = togglePause;
-$('camera').onclick = () => {
-  camMode = (camMode + 1) % 3;
+// ---------- UI & Touch Input Wiring ----------
+$('play').onclick = () => startRide(CAP_S);
+$('pauseBtn').onclick = togglePause;
+$('camBtn').onclick = () => {
+  camMode = camMode === 0 ? 1 : 0;
 };
-$('audio').onclick = () => {
-  const on = sound.toggle();
-  $('audio').querySelector('use').setAttribute('href', on ? '#ico-sound' : '#ico-mute');
-  $('audio').setAttribute('aria-label', on ? 'Mute sound' : 'Unmute sound');
-};
-$('fullscreen').hidden = !document.fullscreenEnabled;
-$('fullscreen').onclick = () => {
+$('fullBtn').hidden = !document.fullscreenEnabled;
+$('fullBtn').onclick = () => {
   if (document.fullscreenElement) document.exitFullscreen();
   else document.documentElement.requestFullscreen();
 };
 
 window.addEventListener('keydown', e => {
-  const k = e.code === 'ShiftRight' ? 'shiftRight' : e.code === 'ShiftLeft' ? 'shiftLeft' : e.key.toLowerCase();
-  if (k === ' ' || k.startsWith('arrow') || (k === '/' && gameKind === 'duo')) e.preventDefault();
+  const k = e.key.toLowerCase();
+  if (k === ' ' || k.startsWith('arrow')) e.preventDefault();
   if (e.repeat) return;
-
   if (k === 'enter') {
-    if (mode === 'home') startGame('solo');
-    else if (mode !== 'ride') $('go').click();
+    if (mode === 'home') startRide(CAP_S);
+    else if (mode === 'pause' || mode === 'finish') $('mGo').click();
     return;
   }
   if (k === 'escape' || k === 'p') {
@@ -2272,74 +1838,122 @@ window.addEventListener('keydown', e => {
     return;
   }
   if (k === 'm') {
-    $('audio').click();
+    sound.toggle();
     return;
   }
-  if (k === 'f' && !$('fullscreen').hidden) {
-    $('fullscreen').click();
+  if (k === 'f' && !$('fullBtn').hidden) {
+    $('fullBtn').click();
     return;
   }
   if (mode === 'ride') {
     keys[k] = true;
-    if (k === ' ') jumpQueued[0] = true;
-    if (k === '/' && gameKind === 'duo') jumpQueued[1] = true;
-    if (k === 'c') camMode = (camMode + 1) % 3;
-    if (k === 'r' && pack[0]) {
-      sound.unlock();
-      stepRider(pack[0], { respawn: true }, 0.016);
-    }
-  } else if (k === 'r' && (mode === 'pause' || mode === 'finish')) {
-    startGame(gameKind);
+    if (k === ' ') jumpQueued = true;
+    if (k === 'c') camMode = camMode === 0 ? 1 : 0;
+    if (k === 'r') respawnRider(player);
   }
 });
 
 window.addEventListener('keyup', e => {
-  const k = e.code === 'ShiftRight' ? 'shiftRight' : e.code === 'ShiftLeft' ? 'shiftLeft' : e.key.toLowerCase();
-  keys[k] = false;
+  keys[e.key.toLowerCase()] = false;
 });
-
 window.addEventListener('blur', () => {
   if (mode === 'ride') togglePause();
 });
 
-for (const btn of document.querySelectorAll('[data-key]')) {
-  const k = btn.dataset.key;
-  btn.addEventListener('pointerdown', e => {
-    btn.setPointerCapture(e.pointerId);
-    keys[k] = true;
-    if (k === ' ') jumpQueued[0] = true;
-    sound.unlock();
-  });
-  const release = () => {
-    keys[k] = false;
-  };
-  btn.addEventListener('pointerup', release);
-  btn.addEventListener('pointercancel', release);
-  btn.addEventListener('lostpointercapture', release);
-}
+// Virtual frosted-glass thumbstick (bottom-left) + Jump/Flip button (bottom-right).
+const stick = $('stick');
+const knob = $('knob');
+let stickPid = null;
+const updateStick = e => {
+  const rect = stick.getBoundingClientRect();
+  const cx = rect.left + rect.width / 2;
+  const cy = rect.top + rect.height / 2;
+  const maxR = rect.width * 0.36;
+  let dx = e.clientX - cx;
+  let dy = e.clientY - cy;
+  const d = Math.hypot(dx, dy);
+  if (d > maxR) {
+    dx = (dx / d) * maxR;
+    dy = (dy / d) * maxR;
+  }
+  knob.style.transform = `translate(${dx}px, ${dy}px)`;
+  touchSteer = clamp(-dx / maxR, -1, 1);
+  touchThrottle = clamp(-dy / maxR, -1, 1);
+};
+stick.addEventListener('pointerdown', e => {
+  stickPid = e.pointerId;
+  stick.setPointerCapture(e.pointerId);
+  sound.unlock();
+  updateStick(e);
+});
+stick.addEventListener('pointermove', e => {
+  if (e.pointerId === stickPid) updateStick(e);
+});
+const resetStick = () => {
+  stickPid = null;
+  knob.style.transform = '';
+  touchSteer = 0;
+  touchThrottle = 0;
+};
+stick.addEventListener('pointerup', resetStick);
+stick.addEventListener('pointercancel', resetStick);
+stick.addEventListener('lostpointercapture', resetStick);
 
-// Optional inspection helper ONLY active when ?cap=1 is passed.
+const jumpBtn = $('jumpBtn');
+jumpBtn.addEventListener('pointerdown', e => {
+  jumpBtn.setPointerCapture(e.pointerId);
+  jumpQueued = true;
+  jumpHeldTouch = true;
+  sound.unlock();
+});
+const endJump = () => {
+  jumpHeldTouch = false;
+};
+jumpBtn.addEventListener('pointerup', endJump);
+jumpBtn.addEventListener('pointercancel', endJump);
+jumpBtn.addEventListener('lostpointercapture', endJump);
+
 if (CAP_MODE) {
   window.__skybreakTest = {
-    teleport(s, lat = 0) {
-      if (!pack[0]) return;
-      placeRiderAt(pack[0], s, lat);
+    teleport(s, spd = 0, rivalAhead = 18) {
+      player = createRider(0, false, s);
+      rival = createRider(1, true, min(COURSE_LEN - 10, s + rivalAhead));
+      if (spd > 0) {
+        playerStarted = true;
+        player.v = spd;
+        player.vx = -sin(player.yaw) * spd;
+        player.vz = -cos(player.yaw) * spd;
+        rival.v = spd * 0.9;
+        rival.vx = -sin(rival.yaw) * rival.v;
+        rival.vz = -cos(rival.yaw) * rival.v;
+      }
+      snapCamera();
+    },
+    spawnRivalDust(count = 14) {
+      for (let i = 0; i < count; i++) {
+        spawnDust(
+          rival.wx + (rand() - 0.5) * 2.2,
+          rival.wy + 0.3 + rand() * 0.6,
+          rival.wz + (rand() - 0.5) * 2.2,
+          (rand() - 0.5) * 1.0,
+          0.3 + rand() * 0.5,
+          (rand() - 0.5) * 1.0,
+          1.3 + rand() * 0.9,
+          4.0
+        );
+      }
     },
     setCam(m) {
-      camMode = clamp(m, 0, 2);
-    },
-    getState() {
-      const p = pack[0];
-      return { mode, camMode, s: p?.s ?? 0, v: p?.v ?? 0, surface: p?.surface ?? '' };
+      camMode = m ? 1 : 0;
     },
   };
 }
 
 // ---------- Main Loop ----------
-showState('home');
+setMode('home');
 let lastTime = performance.now();
 function scheduleNext() {
-  if (CAP_MODE) setTimeout(() => requestAnimationFrame(loop), 160);
+  if (CAP_MODE) setTimeout(() => requestAnimationFrame(loop), 150);
   else requestAnimationFrame(loop);
 }
 function loop(now) {
@@ -2355,12 +1969,9 @@ function loop(now) {
       rem -= step;
     }
     updateDust(dt);
-    sound.update(pack[0], count <= 0, dt);
-    updateHud();
+    sound.update(player, true, dt);
   }
-
-  renderView(0, dt);
-  if (gameKind === 'duo' && mode === 'ride') renderView(1, dt);
+  renderFrame(dt);
   scheduleNext();
 }
 scheduleNext();

@@ -1,8 +1,11 @@
-// Pure deterministic downhill mountain-edge course geometry & surface queries.
-// No Three.js or DOM dependencies so physics tests import this directly in Node.
+// Curved limestone amphitheater ridge overlooking a European valley city.
+// Pure deterministic math (no Three.js or DOM dependencies) for Node physics tests.
 
-export const COURSE_LEN = 1600;
-export const START_FLAT_END = 10;
+export const COURSE_LEN = 1850;
+export const START_FLAT_END = 4;
+export const VALLEY_Y = -285;
+export const ARC_R = 415;
+export const THETA_0 = -2.2;
 
 export const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
 export const mix = (a, b, t) => a + (b - a) * t;
@@ -11,7 +14,6 @@ export const sm = t => {
   return c * c * (3 - 2 * c);
 };
 
-// Seeded PRNG (mulberry32-style linear congruential) for deterministic obstacles.
 function makeRng(seed) {
   let state = seed | 0;
   return () => {
@@ -20,272 +22,228 @@ function makeRng(seed) {
   };
 }
 
-// Trail centerline in world X as a function of forward distance s = -wz.
-export function trailX(s) {
-  const blend = sm((s - 12) / 55);
+// Grand curved ridge arc around origin (inner cliff basin on the RIGHT: lat > 0;
+// open sprawling European valley on the LEFT: lat < 0).
+export function ridgeTheta(s) {
+  return THETA_0 + s / ARC_R;
+}
+
+export function ridgeRadius(s) {
+  const blend = sm((s - 10) / 55);
   return (
+    ARC_R +
     blend *
-    (24 * Math.sin(s * 0.0115) +
-      13 * Math.sin(s * 0.0245 + 0.7) +
-      5.5 * Math.sin(s * 0.044 - 0.9))
+      (34 * Math.sin(s * 0.0115) +
+        16 * Math.sin(s * 0.024 + 0.6) +
+        7 * Math.cos(s * 0.048) -
+        7)
   );
 }
 
-export function trailDxDs(s) {
-  return trailX(s + 0.5) - trailX(s - 0.5);
-}
-
-export function trailD2xDs2(s) {
-  return trailX(s + 1) - 2 * trailX(s) + trailX(s - 1);
-}
-
-// Three.js Y-up yaw: yaw = 0 faces -Z; forward vector is (-sin(yaw), -cos(yaw)).
-export function trailYaw(s) {
-  return Math.atan2(-trailDxDs(s), 1);
-}
-
-// Convert world (wx, wz) to trail-relative (s, lat). lat > 0 is right of centerline.
-export function worldToTrail(wx, wz) {
-  const s = -wz;
-  const dx = trailDxDs(s);
-  const invLen = 1 / Math.hypot(1, dx);
-  const lat = (wx - trailX(s)) * invLen;
-  return { s, lat, dx, invLen };
-}
-
-// Convert trail-relative (s, lat) back to world (wx, wz).
-export function trailToWorld(s, lat = 0) {
-  const dx = trailDxDs(s);
-  const invLen = 1 / Math.hypot(1, dx);
+export function trailPos(s) {
+  const th = ridgeTheta(s);
+  const r = ridgeRadius(s);
   return {
-    wx: trailX(s) + lat / invLen,
-    wz: -s,
+    wx: r * Math.cos(th),
+    wz: r * Math.sin(th),
+    th,
+    r,
   };
 }
 
-export function trailHalfWidth(s) {
-  const base = 3.85 + 0.55 * Math.sin(s * 0.028);
-  const startWide = (1 - sm((s - 12) / 14)) * 1.75;
-  const finishWide = sm((s - 1545) / 30) * 1.9;
-  const bridgeNarrow =
-    s > 1008 && s < 1072
-      ? Math.sin(Math.PI * clamp((s - 1008) / 64, 0, 1)) * 0.75
-      : 0;
-  return Math.max(2.9, base + startWide + finishWide - bridgeNarrow);
+function trailDeriv(s) {
+  const a = trailPos(s - 0.5);
+  const b = trailPos(s + 0.5);
+  const dx = b.wx - a.wx;
+  const dz = b.wz - a.wz;
+  const len = Math.hypot(dx, dz) || 1;
+  return { dx, dz, len, tx: dx / len, tz: dz / len };
+}
+
+export function trailTangent(s) {
+  const d = trailDeriv(s);
+  return { tx: d.tx, tz: d.tz };
+}
+
+// Right-hand perpendicular vector in Three.js Y-up: forward x up = (-tz, tx).
+// Points inward toward the amphitheater basin (inner cliff wall on the right).
+export function trailRight(s) {
+  const d = trailDeriv(s);
+  return { rx: -d.tz, rz: d.tx };
+}
+
+// Three.js Y-up yaw where forward is (-sin(yaw), -cos(yaw)).
+export function trailYaw(s) {
+  const d = trailDeriv(s);
+  return Math.atan2(-d.tx, -d.tz);
+}
+
+export function trailCurvature(s) {
+  const a = trailDeriv(s - 1.5);
+  const b = trailDeriv(s + 1.5);
+  const cross = a.tx * b.tz - a.tz * b.tx;
+  return cross / 3.0;
+}
+
+// Fast O(1) projection from world (wx, wz) onto curved ridge (s, lat).
+// lat > 0 is right (inner cliff basin); lat < 0 is left (outer lowland valley).
+export function worldToTrail(wx, wz, hintS) {
+  let s = Number.isFinite(hintS)
+    ? hintS
+    : (Math.atan2(wz, wx) - THETA_0) * ARC_R;
+  s = clamp(s, -60, COURSE_LEN + 90);
+  for (let i = 0; i < 4; i++) {
+    const p = trailPos(s);
+    const d = trailDeriv(s);
+    const dot = (wx - p.wx) * d.dx + (wz - p.wz) * d.dz;
+    s = clamp(s + dot / (d.len * d.len || 1), -60, COURSE_LEN + 90);
+  }
+  const p = trailPos(s);
+  const d = trailDeriv(s);
+  const rx = -d.tz;
+  const rz = d.tx;
+  const lat = (wx - p.wx) * rx + (wz - p.wz) * rz;
+  return { s, lat, tx: d.tx, tz: d.tz, rx, rz };
+}
+
+export function trailToWorld(s, lat = 0) {
+  const p = trailPos(s);
+  const d = trailDeriv(s);
+  const rx = -d.tz;
+  const rz = d.tx;
+  return {
+    wx: p.wx + rx * lat,
+    wz: p.wz + rz * lat,
+  };
 }
 
 export function ridgeHalfWidth(s) {
-  const normal = 16.2 + 2.1 * Math.sin(s * 0.017 + 0.4);
-  // Dramatic narrow cliffside sky-ridge section overlooking the city.
-  const skyIn = sm((s - 575) / 55);
-  const skyOut = 1 - sm((s - 935) / 55);
-  const skyRidge = skyIn * skyOut;
-  const narrow = 11.4 + 1.1 * Math.sin(s * 0.041);
-  const finishPad = sm((s - 1540) / 35) * 4.5;
-  return mix(normal, narrow, skyRidge) + finishPad;
+  // Dramatic exposed alpine ridge alternating between sweeping shoulders & knife-edge vistas.
+  const base = 11.4 + 3.6 * Math.sin(s * 0.011 + 0.5) + 1.5 * Math.cos(s * 0.029);
+  const startWide = (1 - sm((s - 4) / 22)) * 0.8;
+  const finishWide = sm((s - (COURSE_LEN - 60)) / 40) * 5.0;
+  return clamp(base + startWide + finishWide, 7.8, 17.5);
+}
+
+// Narrow meandering dirt footpath hugging the exposed ridge & sweeping near the cliff edges.
+export function pathOffset(s) {
+  const blend = sm((s - 10) / 26);
+  const raw =
+    blend *
+    (3.6 * Math.sin(s * 0.0165 + 0.25) +
+      1.9 * Math.sin(s * 0.039 - 0.5) +
+      0.85 * Math.cos(s * 0.068));
+  const limit = ridgeHalfWidth(s) - 2.1;
+  return clamp(raw, -limit, limit);
+}
+
+export function pathYaw(s) {
+  const a = trailToWorld(s - 0.8, pathOffset(s - 0.8));
+  const b = trailToWorld(s + 0.8, pathOffset(s + 0.8));
+  return Math.atan2(-(b.wx - a.wx), -(b.wz - a.wz));
+}
+
+export function pathHalfWidth(s) {
+  const curv =
+    Math.abs(trailCurvature(s)) +
+    0.26 * Math.abs(pathOffset(s + 2) - 2 * pathOffset(s) + pathOffset(s - 2));
+  // Razor-narrow ~0.92 m singletrack on straights, widening to ~2.16 m dusty carved turns (photo-2).
+  return 0.46 + 0.62 * sm((curv - 0.004) / 0.02);
+}
+
+function rawDropY(ds) {
+  // Dramatic sweeping plunge immediately after the flat start pad so the basin opens right before you.
+  const steep = -0.132 * ds + 5.2 * Math.sin(ds * 0.0145) * 0.35;
+  const wave =
+    -3.8 * Math.sin(ds * 0.024) -
+    1.5 * Math.sin(ds * 0.056) -
+    0.55 * (Math.cos(ds * 0.095) - 1);
+  return sm(ds / 18) * (steep + wave);
 }
 
 export function baseY(s) {
   if (s <= START_FLAT_END) return 0;
   const ds = s - START_FLAT_END;
-  const startBlend = sm(ds / 34);
-  const raw =
-    -0.245 * ds -
-    4.5 * Math.sin(ds * 0.026) -
-    1.6 * Math.sin(ds * 0.068);
-  let y = startBlend * raw;
-  // Smooth run-out plateau past finish arch so riders can coast and stop cleanly.
-  if (s > 1582) {
-    const endDs = s - 1582;
-    const slopeAtEnd = -0.245 - 4.5 * 0.026 * Math.cos((1582 - START_FLAT_END) * 0.026);
-    const flatY =
-      -0.245 * (1582 - START_FLAT_END) -
-      4.5 * Math.sin((1582 - START_FLAT_END) * 0.026) -
-      1.6 * Math.sin((1582 - START_FLAT_END) * 0.068);
-    y = flatY + slopeAtEnd * endDs * (1 - sm(endDs / 28)) * 0.5;
+  let y = rawDropY(ds);
+  if (s > COURSE_LEN - 28) {
+    const endDs = s - (COURSE_LEN - 28);
+    const k = 1 - sm(endDs / 32);
+    const flatY = rawDropY(COURSE_LEN - 28 - START_FLAT_END);
+    y = flatY + (y - flatY) * k;
   }
-  return y;
+  return Math.max(VALLEY_Y + 78, y);
 }
-
-export const BRIDGE = {
-  s0: 1016,
-  s1: 1064,
-  halfW: 2.85,
-  y0: baseY(1016) + 0.15,
-  y1: baseY(1064) + 0.15,
-};
-
-export function bridgeDeckY(s) {
-  const t = clamp((s - BRIDGE.s0) / (BRIDGE.s1 - BRIDGE.s0), 0, 1);
-  return mix(BRIDGE.y0, BRIDGE.y1, t) + Math.sin(t * Math.PI) * 0.35;
-}
-
-export const CHECKPOINTS = [320, 640, 980, 1300, COURSE_LEN];
 
 export function terrainYFromTrail(s, lat) {
-  const thw = trailHalfWidth(s);
   const rhw = ridgeHalfWidth(s);
-  const flatMask = sm((s - START_FLAT_END) / 14);
+  const pOff = pathOffset(s);
+  const flatMask = sm((s - START_FLAT_END) / 18);
   let y = baseY(s);
 
-  // Banked berms on curves lift the outer side of the dirt trail so corners cradle the bike.
-  const curv = trailD2xDs2(s);
-  const curvAmt = clamp(Math.abs(curv) / 0.024, 0, 1) * flatMask;
-  if (curvAmt > 0.01 && Math.abs(lat) < thw + 4.5) {
-    // curv > 0 bends right (+X), so outer bank is on the left (lat < 0).
-    const outside = -lat * Math.sign(curv);
-    if (outside > -0.6) {
-      const bankT = sm((outside + 0.6) / (thw + 0.9));
-      const fadeOut = 1 - sm((Math.abs(lat) - thw - 0.5) / 3.8);
-      y += curvAmt * 2.15 * bankT * bankT * fadeOut;
-    }
+  // Convex exposed ridge crown: gently falls away toward BOTH cliff lips so you ALWAYS see the cities!
+  const frac = Math.min(1, Math.abs(lat) / rhw);
+  const crownDrop = -Math.pow(frac, 1.85) * 2.15;
+  y += flatMask * crownDrop;
+
+  // Gentle organic meadow undulations (kept soft so flanks never wall the player inside a trench).
+  const distFromPath = Math.abs(lat - pOff);
+  const pathClear = sm((distFromPath - 1.0) / 2.6);
+  const edgeFade = 1 - sm((Math.abs(lat) - (rhw - 1.5)) / 1.8);
+  const swell =
+    0.72 * Math.sin(s * 0.031 + lat * 0.09) +
+    0.45 * Math.cos(s * 0.058 - lat * 0.14) +
+    0.25 * Math.sin(lat * 0.25 + s * 0.019);
+  y += flatMask * pathClear * edgeFade * swell;
+
+  // Subtle flowing downhill rollers along the crest for crest air without hiding the horizon.
+  const roller = 0.65 * Math.sin(s * 0.07) * (0.6 + 0.4 * Math.cos(s * 0.019));
+  y += flatMask * edgeFade * roller;
+
+  // Slight bank cradling curved corners along the path.
+  const curv = trailCurvature(s);
+  const dPath = lat - pOff;
+  if (Math.abs(dPath) < 3.0 && Math.abs(curv) > 0.002) {
+    const out = -dPath * Math.sign(curv);
+    if (out > 0) y += flatMask * sm(out / 2.4) * Math.min(0.65, Math.abs(curv) * 68);
   }
 
-  // Gentle trail rollers inside the dirt ribbon; muted near bridge and start/finish.
-  const bridgeClear =
-    s > 1002 && s < 1078
-      ? 1 - Math.sin(Math.PI * clamp((s - 1002) / 76, 0, 1))
-      : 1;
-  const finishFlat = 1 - sm((s - 1555) / 28);
-  const rollerMask = flatMask * bridgeClear * finishFlat;
-  const inTrail = 1 - sm((Math.abs(lat) - (thw - 0.5)) / 2.2);
-  y += rollerMask * inTrail * (0.48 * Math.sin(s * 0.082) + 0.22 * Math.sin(s * 0.145 + 0.6));
-
-  // Rolling alpine meadow banks off-trail (subtle shoulders framing the singletrack).
-  const offTrail = sm((Math.abs(lat) - thw) / 3.6);
-  const meadowFade = 1 - sm((Math.abs(lat) - rhw + 1.0) / 3.0);
-  if (offTrail > 0 && meadowFade > 0) {
-    const mound =
-      1.15 +
-      1.05 * Math.sin(s * 0.052 + lat * 0.27) +
-      0.55 * Math.cos(s * 0.091 - lat * 0.38);
-    y += flatMask * offTrail * meadowFade * Math.max(-0.35, mound);
+  // Subtle worn depression along the narrow singletrack rut.
+  if (distFromPath < 0.95) {
+    y -= flatMask * (1 - sm(distFromPath / 0.95)) * 0.06;
   }
 
-  // Deep canyon gully carved directly beneath the timber bridge.
-  if (s > 1010 && s < 1070) {
-    const gt = (s - 1010) / 60;
-    const dip = Math.sin(Math.PI * gt);
-    y -= 11.2 * dip * dip;
-  }
-
-  // Steep cliff drop-offs beyond ridge edges.
+  // Sheer near-vertical striated limestone cliff wall plunging smoothly down to VALLEY_Y.
   const drop = Math.max(0, Math.abs(lat) - rhw);
   if (drop > 0) {
-    y -= 0.58 * drop * drop + 0.22 * drop * (0.6 + 0.4 * Math.sin(s * 0.19 + lat * 0.31));
+    const strata = 1 + 0.08 * Math.sin(s * 0.11 + drop * 0.22);
+    y = Math.max(VALLEY_Y, y - (1.75 * drop * drop + 8.8 * drop) * strata);
   }
 
   return y;
 }
 
-export function terrainY(wx, wz) {
-  const { s, lat } = worldToTrail(wx, wz);
+export function surfaceY(wx, wz, hintS) {
+  const { s, lat } = worldToTrail(wx, wz, hintS);
   return terrainYFromTrail(s, lat);
 }
 
-// 9 hand-placed wooden jump ramps along clean sightlines.
-const RAMP_SPECS = [
-  { s0: 92, len: 10, halfW: 2.5, height: 1.5, lat: 0 },
-  { s0: 225, len: 11, halfW: 2.4, height: 1.9, lat: -0.6 },
-  { s0: 395, len: 12, halfW: 2.5, height: 2.1, lat: 0.4 },
-  { s0: 535, len: 11, halfW: 2.35, height: 2.25, lat: 0 },
-  { s0: 675, len: 12, halfW: 2.35, height: 2.4, lat: -0.35 },
-  { s0: 810, len: 13, halfW: 2.45, height: 2.65, lat: 0.3 },
-  { s0: 935, len: 11, halfW: 2.4, height: 2.2, lat: 0 },
-  { s0: 1235, len: 13, halfW: 2.55, height: 2.7, lat: -0.4 },
-  { s0: 1455, len: 15, halfW: 2.8, height: 3.45, lat: 0 },
-];
-
-export const RAMPS = RAMP_SPECS.map((spec, idx) => {
-  const sMid = spec.s0 + spec.len * 0.5;
-  const baseStart = terrainYFromTrail(spec.s0, spec.lat);
-  const baseEnd = terrainYFromTrail(spec.s0 + spec.len, spec.lat);
-  return {
-    ...spec,
-    idx,
-    s1: spec.s0 + spec.len,
-    sMid,
-    baseStart,
-    baseEnd,
-    topY: baseEnd + spec.height,
-  };
-});
-
-export function rampHeightAt(ramp, s) {
-  const t = clamp((s - ramp.s0) / ramp.len, 0, 1);
-  return terrainYFromTrail(s, ramp.lat) + ramp.height * Math.pow(t, 1.45);
-}
-
-// Unified physical surface height (terrain + timber bridge + wooden jump ramps).
-export function surfaceY(wx, wz) {
-  const { s, lat } = worldToTrail(wx, wz);
-  let y = terrainYFromTrail(s, lat);
-
-  if (s >= BRIDGE.s0 - 0.5 && s <= BRIDGE.s1 + 0.5 && Math.abs(lat) <= BRIDGE.halfW) {
-    const by = bridgeDeckY(s);
-    if (by > y) y = by;
-  }
-
-  for (let i = 0; i < RAMPS.length; i++) {
-    const r = RAMPS[i];
-    if (s >= r.s0 && s <= r.s1 && Math.abs(lat - r.lat) <= r.halfW) {
-      const ry = rampHeightAt(r, s);
-      if (ry > y) y = ry;
-    }
-  }
-  return y;
-}
-
-export function sampleSurface(wx, wz) {
-  const { s, lat } = worldToTrail(wx, wz);
-  const thw = trailHalfWidth(s);
+export function sampleSurface(wx, wz, hintS) {
+  const proj = worldToTrail(wx, wz, hintS);
+  const { s, lat } = proj;
   const rhw = ridgeHalfWidth(s);
+  const pOff = pathOffset(s);
+  const phw = pathHalfWidth(s);
+  const y = terrainYFromTrail(s, lat);
 
-  let y = terrainYFromTrail(s, lat);
   let surface = 'grass';
-  let onBridge = false;
-  let onRamp = false;
-  let rampIndex = -1;
-  let rampT = 0;
+  if (Math.abs(lat - pOff) <= phw) surface = 'dirt';
+  else if (Math.abs(lat) > rhw + 0.35) surface = 'cliff';
 
-  if (s <= START_FLAT_END && Math.abs(lat) <= 4.5) {
-    surface = 'wood';
-  } else if (Math.abs(lat) <= thw) {
-    surface = 'dirt';
-  } else if (Math.abs(lat) > rhw + 0.4) {
-    surface = 'cliff';
-  }
-
-  if (s >= BRIDGE.s0 - 0.5 && s <= BRIDGE.s1 + 0.5 && Math.abs(lat) <= BRIDGE.halfW) {
-    const by = bridgeDeckY(s);
-    if (by >= y - 0.05) {
-      y = by;
-      surface = 'wood';
-      onBridge = true;
-    }
-  }
-
-  for (let i = 0; i < RAMPS.length; i++) {
-    const r = RAMPS[i];
-    if (s >= r.s0 && s <= r.s1 && Math.abs(lat - r.lat) <= r.halfW) {
-      const ry = rampHeightAt(r, s);
-      if (ry >= y - 0.05) {
-        y = ry;
-        surface = 'wood';
-        onRamp = true;
-        rampIndex = i;
-        rampT = (s - r.s0) / r.len;
-      }
-      break;
-    }
-  }
-
-  // Surface normal via central differences.
   const eps = 0.35;
-  const hL = surfaceY(wx - eps, wz);
-  const hR = surfaceY(wx + eps, wz);
-  const hB = surfaceY(wx, wz - eps);
-  const hF = surfaceY(wx, wz + eps);
+  const hL = surfaceY(wx - eps, wz, s);
+  const hR = surfaceY(wx + eps, wz, s);
+  const hB = surfaceY(wx, wz - eps, s);
+  const hF = surfaceY(wx, wz + eps, s);
   let nx = hL - hR;
   let ny = 2 * eps;
   let nz = hB - hF;
@@ -298,168 +256,133 @@ export function sampleSurface(wx, wz) {
     y,
     s,
     lat,
-    trailHalfW: thw,
+    pathOff: pOff,
+    pathHalfW: phw,
     ridgeHalfW: rhw,
     surface,
-    onRamp,
-    rampIndex,
-    rampT,
-    onBridge,
     nx,
     ny,
     nz,
   };
 }
 
-function nearRamp(s, margin) {
-  for (const r of RAMPS) {
-    if (s >= r.s0 - margin && s <= r.s1 + margin) return true;
-  }
-  return false;
-}
+// Deterministic roadside cheering spectators, rounded bright-lime shrubs & hillside stones.
+function buildRidgeProps() {
+  const rng = makeRng(88421);
+  const spectators = [];
+  const shrubs = [];
+  const rocks = [];
 
-// Deterministic obstacles and corner chevron markers.
-function buildCourseProps() {
-  const rng = makeRng(42077);
-  const boulders = [];
-  const scenicRocks = [];
-  const trees = [];
-  const chevrons = [];
+  const jacketPalette = [
+    0x7c8791, // slate grey (photo-1 solo hiker)
+    0xf2f0ea, // ivory
+    0xd6392c, // crimson
+    0x3366bb, // cobalt
+    0xe6b52c, // amber
+    0x2c8c64, // teal
+  ];
 
-  // Hand-crafted rock garden slalom (s in [1100, 1210]) with generous alternating gaps.
-  const gardenLat = [-2.4, 2.35, -2.25, 2.4, -2.3, 2.2];
-  for (let i = 0; i < gardenLat.length; i++) {
-    const s = 1106 + i * 19;
-    const lat = gardenLat[i];
-    const { wx, wz } = trailToWorld(s, lat);
-    const r = 0.72 + (i % 2) * 0.16;
-    boulders.push({
-      wx,
-      wz,
-      s,
-      lat,
-      r,
-      h: r * 1.15,
-      y: terrainYFromTrail(s, lat),
-      rot: rng() * Math.PI * 2,
-      type: 'rock',
-    });
-  }
+  // Scenic overlook cheering spectators (matching photo-1 solo hiker + photo-2 cheering cluster).
+  const specSpots = [
+    { s: 14, side: 1, count: 1 },
+    { s: 112, side: -1, count: 6 },
+    { s: 250, side: 1, count: 4 },
+    { s: 385, side: -1, count: 5 },
+    { s: 520, side: 1, count: 2 },
+    { s: 660, side: -1, count: 6 },
+    { s: 810, side: 1, count: 3 },
+    { s: 940, side: -1, count: 5 },
+    { s: 1090, side: 1, count: 4 },
+    { s: 1240, side: -1, count: 6 },
+    { s: 1385, side: 1, count: 3 },
+    { s: 1525, side: -1, count: 5 },
+    { s: 1680, side: 1, count: 4 },
+    { s: 1810, side: -1, count: 6 },
+  ];
 
-  // Trail-shoulder boulders (clear of start deck, ramps, bridge, and centerline).
-  let sCur = 52;
-  while (sCur < COURSE_LEN - 45) {
-    sCur += 24 + rng() * 18;
-    if (nearRamp(sCur, 15)) continue;
-    if (sCur > 995 && sCur < 1085) continue;
-    if (sCur > 1095 && sCur < 1220) continue;
-    const thw = trailHalfWidth(sCur);
-    const side = rng() < 0.5 ? -1 : 1;
-    const lat = side * (2.35 + rng() * (thw + 1.9 - 2.35));
-    const { wx, wz } = trailToWorld(sCur, lat);
-    const r = 0.58 + rng() * 0.52;
-    boulders.push({
-      wx,
-      wz,
-      s: sCur,
-      lat,
-      r,
-      h: r * (0.95 + rng() * 0.45),
-      y: terrainYFromTrail(sCur, lat),
-      rot: rng() * Math.PI * 2,
-      type: 'rock',
-    });
-  }
-
-  // Extra scenic boulders scattered on meadows and cliff lips (visual framing only).
-  for (let i = 0; i < 88; i++) {
-    const s = 16 + rng() * (COURSE_LEN - 20);
-    if (s > 1005 && s < 1075) continue;
-    const thw = trailHalfWidth(s);
-    const rhw = ridgeHalfWidth(s);
-    const side = rng() < 0.5 ? -1 : 1;
-    const lat = side * (thw + 2.6 + rng() * Math.max(1.5, rhw - thw - 1.2));
-    const { wx, wz } = trailToWorld(s, lat);
-    const r = 0.65 + rng() * 1.45;
-    scenicRocks.push({
-      wx,
-      wz,
-      s,
-      lat,
-      r,
-      h: r * (0.65 + rng() * 0.65),
-      y: terrainYFromTrail(s, lat),
-      rot: rng() * Math.PI * 2,
-    });
-  }
-
-  // Pine trees strictly outside the dirt trail & bridge.
-  for (let i = 0; i < 520; i++) {
-    const s = -10 + rng() * (COURSE_LEN + 65);
-    if (s > 1006 && s < 1074) continue;
-    const thw = trailHalfWidth(s);
-    const rhw = ridgeHalfWidth(s);
-    const side = rng() < 0.5 ? -1 : 1;
-    const minLat = thw + 2.8;
-    const maxLat = Math.max(minLat + 1.5, rhw + 2.8);
-    // Keep the exposed sky-ridge cliff side slightly more open for the city skyline view.
-    if (s > 600 && s < 935 && side > 0 && rng() < 0.65) continue;
-    const lat = side * (minLat + rng() * (maxLat - minLat));
-    const { wx, wz } = trailToWorld(s, lat);
-    const h = 4.6 + rng() * 6.8;
-    trees.push({
-      wx,
-      wz,
-      s,
-      lat,
-      r: 0.42,
-      h,
-      trunkH: h * 0.34,
-      y: terrainYFromTrail(s, lat),
-      rot: rng() * Math.PI * 2,
-      tilt: (rng() - 0.5) * 0.09,
-      type: 'tree',
-    });
-  }
-
-  // Corner chevron signs at local curvature peaks on the outer edge of the dirt trail.
-  let lastChevronS = -999;
-  for (let s = 30; s < COURSE_LEN - 40; s += 6) {
-    if (s > 1000 && s < 1080) continue;
-    const c = Math.abs(trailD2xDs2(s));
-    if (c > 0.0105 && s - lastChevronS > 16) {
-      const signCurv = Math.sign(trailD2xDs2(s));
-      const outSide = -signCurv; // curves right -> signs on left bank
-      const thw = trailHalfWidth(s);
-      for (const offset of [-8, 0, 8]) {
-        const sc = s + offset;
-        if (sc < 24 || sc > COURSE_LEN - 35 || (sc > 1002 && sc < 1078)) continue;
-        const lat = outSide * (thw + 0.9);
-        const { wx, wz } = trailToWorld(sc, lat);
-        chevrons.push({
-          wx,
-          wz,
-          s: sc,
-          lat,
-          y: terrainYFromTrail(sc, lat),
-          dir: signCurv, // +1 right turn, -1 left turn
-          yaw: trailYaw(sc),
-        });
-      }
-      lastChevronS = s + 22;
+  for (const spot of specSpots) {
+    const rhw = ridgeHalfWidth(spot.s);
+    const pOff = pathOffset(spot.s);
+    for (let k = 0; k < spot.count; k++) {
+      const s = spot.s + (k - (spot.count - 1) * 0.5) * 1.15 + (rng() - 0.5) * 0.25;
+      const distOut = spot.count === 1 ? 3.8 : 2.9 + rng() * 1.5;
+      let lat = pOff + spot.side * distOut;
+      if (Math.abs(lat) > rhw - 1.6) lat = Math.sign(lat) * (rhw - 1.6);
+      if (Math.abs(lat - pOff) < 1.9) lat = pOff - spot.side * Math.min(3.2, rhw - 2.0);
+      const { wx, wz } = trailToWorld(s, lat);
+      const y = terrainYFromTrail(s, lat);
+      const pW = trailToWorld(s, pOff);
+      const faceYaw = Math.atan2(pW.wx - wx, pW.wz - wz);
+      spectators.push({
+        wx,
+        wy: y,
+        wz,
+        s,
+        yaw: faceYaw,
+        color: spot.count === 1 ? 0x6f7b87 : jacketPalette[Math.floor(rng() * jacketPalette.length)],
+        cheering: spot.count > 1,
+        phase: rng() * Math.PI * 2,
+      });
     }
   }
 
-  boulders.sort((a, b) => a.s - b.s);
-  trees.sort((a, b) => a.s - b.s);
-  const obstacles = [...boulders, ...trees].sort((a, b) => a.s - b.s);
+  // Small bright-lime rounded alpine shrubs seated safely inside cliff lips & crests (photo-1..3).
+  for (let i = 0; i < 165; i++) {
+    const s = 18 + rng() * (COURSE_LEN - 10);
+    const rhw = ridgeHalfWidth(s);
+    const pOff = pathOffset(s);
+    const side = rng() < 0.5 ? -1 : 1;
+    const lat =
+      rng() < 0.55
+        ? side * clamp(rhw - 1.45 - rng() * 2.2, 2.5, rhw - 1.35)
+        : side * clamp(2.6 + rng() * Math.max(1, rhw - 4.1), 2.5, rhw - 1.35);
+    if (Math.abs(lat - pOff) < 2.2) continue;
+    const { wx, wz } = trailToWorld(s, lat);
+    const y = terrainYFromTrail(s, lat);
+    const r = 0.42 + rng() * 0.65;
+    shrubs.push({
+      wx,
+      wy: y,
+      wz,
+      s,
+      r,
+      h: r * (0.64 + rng() * 0.3),
+      rot: rng() * Math.PI * 2,
+    });
+  }
 
-  return { boulders, scenicRocks, trees, obstacles, chevrons };
+  // Embedded pale-grey boulders scattered outside the singletrack (photo-4).
+  for (let i = 0; i < 90; i++) {
+    const s = 26 + rng() * (COURSE_LEN - 30);
+    const rhw = ridgeHalfWidth(s);
+    const pOff = pathOffset(s);
+    const side = rng() < 0.5 ? -1 : 1;
+    const lat = clamp(
+      pOff + side * (2.3 + rng() * Math.max(1.8, rhw - 3.9)),
+      -(rhw - 1.45),
+      rhw - 1.45
+    );
+    if (Math.abs(lat - pOff) < 1.9) continue;
+    const { wx, wz } = trailToWorld(s, lat);
+    const y = terrainYFromTrail(s, lat);
+    const r = 0.28 + rng() * 0.46;
+    rocks.push({
+      wx,
+      wy: y,
+      wz,
+      s,
+      lat,
+      r,
+      h: r * (0.42 + rng() * 0.32),
+      rot: rng() * Math.PI * 2,
+    });
+  }
+
+  rocks.sort((a, b) => a.s - b.s);
+  return { spectators, shrubs, rocks };
 }
 
-const PROPS = buildCourseProps();
-export const BOULDERS = PROPS.boulders;
-export const SCENIC_ROCKS = PROPS.scenicRocks;
-export const TREES = PROPS.trees;
-export const OBSTACLES = PROPS.obstacles;
-export const CHEVRONS = PROPS.chevrons;
+const PROPS = buildRidgeProps();
+export const SPECTATORS = PROPS.spectators;
+export const SHRUBS = PROPS.shrubs;
+export const ROCKS = PROPS.rocks;
