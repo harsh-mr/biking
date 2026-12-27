@@ -18,7 +18,7 @@ import {
 
 export const GRAVITY = 20;
 const TAU = Math.PI * 2;
-const MAX_SPEED = 36;
+const MAX_SPEED = 31;
 
 export function createRider(slot = 0, isAI = false, startS = 0) {
   const lat = pathOffset(startS);
@@ -261,9 +261,14 @@ export function stepRider(p, rawInput, dt) {
     const aGrav = -GRAVITY * Math.sin(slopeAng) * 0.92;
     const aPedal = pedal ? 13.5 * Math.exp(-p.v / 26) + 2.8 : 0;
     const aBoost = p.boostTimer > 0 ? 9.0 : 0;
-    // Narrow worn dirt path rolls faster than meadow grass, rewarding clean lines.
+    // Narrow worn dirt path rolls faster than meadow grass; outer safety grass scrubs excess speed near cliff rims.
+    const edgeZone = sm((Math.abs(surf.lat) - (surf.ridgeHalfW - 4.0)) / 3.5);
     const rollRes =
-      surf.surface === 'dirt' ? 0.55 : surf.surface === 'cliff' ? 3.5 : 1.55;
+      surf.surface === 'dirt'
+        ? 0.55
+        : surf.surface === 'cliff'
+        ? 3.8
+        : 1.5 + edgeZone * 3.2;
     const aero = (surf.surface === 'dirt' ? 0.0058 : 0.0095) * p.v * p.v;
 
     p.drifting = brake && Math.abs(steer) > 0.1 && p.v > 6.0 && p.wheelie < 0.18;
@@ -283,17 +288,26 @@ export function stepRider(p, rawInput, dt) {
       p.v = clamp(p.v + accel * dt, 0, MAX_SPEED);
     }
 
-    // Free agile steering (no rail-locking!).
-    const maxSteer = mix(0.64, 0.3, sm((p.v - 3) / 24));
-    p.steerAngle = mix(p.steerAngle, steer * maxSteer, 1 - Math.exp(-dt * 12));
+    // Agile, crisp manual steering at all speeds (no rail-locking, no cliff-yanking!).
+    const maxSteer = mix(0.74, 0.46, sm((p.v - 3) / 26));
+    const steerInward = edgeZone > 0.05 && steer * surf.lat > 0 ? 1 + edgeZone * 0.45 : 1;
+    p.steerAngle = mix(p.steerAngle, steer * maxSteer * steerInward, 1 - Math.exp(-dt * 15));
     let yawRate =
-      p.steerAngle * Math.min(p.v, 22) * 0.145 * (p.drifting ? 1.58 : 1.0);
-    yawRate += clamp(crossSlope, -0.65, 0.65) * Math.min(p.v, 18) * 0.025;
+      p.steerAngle * Math.min(p.v, 22) * 0.172 * (p.drifting ? 1.5 : 1.0);
+    // Keep cross-slope gentle and disable near cliff lips so slopes never yank the rider off the edge.
+    const slopeMask = 1 - sm((Math.abs(surf.lat) - (surf.ridgeHalfW - 6.0)) / 2.5);
+    yawRate += clamp(crossSlope, -0.5, 0.5) * Math.min(p.v, 16) * 0.004 * slopeMask;
+    // Gentle verge-grass recovery nudge ONLY in the outer 3.2m safety margin when not deliberately steering outward.
+    const verge = sm((Math.abs(surf.lat) - (surf.ridgeHalfW - 3.2)) / 2.6);
+    const steeringOut = steer * surf.lat < -0.25;
+    if (verge > 0.01 && !steeringOut && p.v > 2.5) {
+      yawRate += Math.sign(surf.lat) * verge * Math.min(p.v, 18) * 0.055;
+    }
     p.yaw += yawRate * dt;
 
     const nfx = -Math.sin(p.yaw);
     const nfz = -Math.cos(p.yaw);
-    const grip = p.drifting ? 3.2 : surf.surface === 'grass' ? 9.5 : 14.0;
+    const grip = p.drifting ? 4.5 : surf.surface === 'grass' ? 12.5 : 16.5;
     const blend = 1 - Math.exp(-grip * dt);
     p.vx = mix(p.vx, nfx * p.v, blend);
     p.vz = mix(p.vz, nfz * p.v, blend);

@@ -734,8 +734,8 @@ const terrainMat = new T.MeshStandardMaterial({
 
 const CLIFF_D = [16.0, 10.5, 6.2, 3.2, 1.4, 0.35];
 const RIDGE_U = [
-  -1.0, -0.985, -0.94, -0.84, -0.7, -0.54, -0.38, -0.24, -0.13, -0.05, 0,
-  0.05, 0.13, 0.24, 0.38, 0.54, 0.7, 0.84, 0.94, 0.985, 1.0,
+  -1.0, -0.985, -0.94, -0.87, -0.78, -0.68, -0.58, -0.48, -0.38, -0.29, -0.21, -0.14, -0.08, -0.03,
+  0, 0.03, 0.08, 0.14, 0.21, 0.29, 0.38, 0.48, 0.58, 0.68, 0.78, 0.87, 0.94, 0.985, 1.0,
 ];
 
 const cGrassDeep = C(0x285610);
@@ -990,8 +990,8 @@ const grassPatches = [];
   const gB = C(0xb4d23c);
   const PATCH_LEN = 32;
   for (let s0 = -16; s0 < COURSE_LEN + 48; s0 += PATCH_LEN) {
-    const plainInst = new T.InstancedMesh(grassTufts[0], grassMat, 2500);
-    const speckInst = new T.InstancedMesh(grassTufts[1], grassMat, 260);
+    const plainInst = new T.InstancedMesh(grassTufts[0], grassMat, 3400);
+    const speckInst = new T.InstancedMesh(grassTufts[1], grassMat, 340);
     plainInst.count = 0;
     speckInst.count = 0;
     plainInst.receiveShadow = true;
@@ -999,18 +999,18 @@ const grassPatches = [];
     plainInst.frustumCulled = false;
     speckInst.frustumCulled = false;
 
-    for (let i = 0; i < 2500; i++) {
+    for (let i = 0; i < 3400; i++) {
       const s = s0 + rand() * PATCH_LEN;
       const rhw = ridgeHalfWidth(s);
       const pOff = pathOffset(s);
       const phw = pathHalfWidth(s);
       // Stay safely inside cliff lip so zero blades ever float off edge.
-      const lat = (rand() - 0.5) * 2 * (rhw - 0.72);
+      const lat = (rand() - 0.5) * 2 * (rhw - 0.9);
       if (abs(lat - pOff) < phw + 0.04) continue;
       const { wx, wz } = trailToWorld(s, lat);
       const y = terrainYFromTrail(s, lat);
       const h = (0.3 + 0.34 * rand()) * (0.86 + 0.22 * sin(lat * 1.4 + s * 0.55));
-      const target = rand() < 0.09 && speckInst.count < 260 ? speckInst : plainInst;
+      const target = rand() < 0.09 && speckInst.count < 340 ? speckInst : plainInst;
       if (target.count >= target.instanceMatrix.count) continue;
       dummy.position.set(wx, y, wz);
       dummy.rotation.set(0, rand() * TAU, 0);
@@ -1877,7 +1877,9 @@ const updateStick = e => {
     dy = (dy / d) * maxR;
   }
   knob.style.transform = `translate(${dx}px, ${dy}px)`;
-  touchSteer = clamp(-dx / maxR, -1, 1);
+  const rawSteer = clamp(-dx / maxR, -1, 1);
+  const absS = abs(rawSteer);
+  touchSteer = absS < 0.08 ? 0 : Math.sign(rawSteer) * Math.pow((absS - 0.08) / 0.92, 1.35);
   touchThrottle = clamp(-dy / maxR, -1, 1);
 };
 stick.addEventListener('pointerdown', e => {

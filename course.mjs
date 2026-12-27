@@ -4,8 +4,8 @@
 export const COURSE_LEN = 1850;
 export const START_FLAT_END = 4;
 export const VALLEY_Y = -285;
-export const ARC_R = 415;
-export const THETA_0 = -2.2;
+export const ARC_R = 450;
+export const THETA_0 = -2.1;
 
 export const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
 export const mix = (a, b, t) => a + (b - a) * t;
@@ -29,14 +29,14 @@ export function ridgeTheta(s) {
 }
 
 export function ridgeRadius(s) {
-  const blend = sm((s - 10) / 55);
+  const blend = sm((s - 10) / 60);
   return (
     ARC_R +
     blend *
-      (34 * Math.sin(s * 0.0115) +
-        16 * Math.sin(s * 0.024 + 0.6) +
-        7 * Math.cos(s * 0.048) -
-        7)
+      (24 * Math.sin(s * 0.011) +
+        10 * Math.sin(s * 0.023 + 0.6) +
+        5 * Math.cos(s * 0.045) -
+        5)
   );
 }
 
@@ -118,22 +118,22 @@ export function trailToWorld(s, lat = 0) {
 }
 
 export function ridgeHalfWidth(s) {
-  // Dramatic exposed alpine ridge alternating between sweeping shoulders & knife-edge vistas.
-  const base = 11.4 + 3.6 * Math.sin(s * 0.011 + 0.5) + 1.5 * Math.cos(s * 0.029);
-  const startWide = (1 - sm((s - 4) / 22)) * 0.8;
+  // Spacious, forgiving alpine ridge (29 m to 44 m wide) that keeps both cliff cities in full view.
+  const base = 16.8 + 3.4 * Math.sin(s * 0.011 + 0.5) + 1.5 * Math.cos(s * 0.029);
+  const startWide = (1 - sm((s - 4) / 24)) * 2.2;
   const finishWide = sm((s - (COURSE_LEN - 60)) / 40) * 5.0;
-  return clamp(base + startWide + finishWide, 7.8, 17.5);
+  return clamp(base + startWide + finishWide, 14.5, 22.0);
 }
 
-// Narrow meandering dirt footpath hugging the exposed ridge & sweeping near the cliff edges.
+// Inviting meandering dirt trail staying comfortably inside both cliff edges.
 export function pathOffset(s) {
-  const blend = sm((s - 10) / 26);
+  const blend = sm((s - 10) / 28);
   const raw =
     blend *
-    (3.6 * Math.sin(s * 0.0165 + 0.25) +
-      1.9 * Math.sin(s * 0.039 - 0.5) +
-      0.85 * Math.cos(s * 0.068));
-  const limit = ridgeHalfWidth(s) - 2.1;
+    (4.0 * Math.sin(s * 0.0155 + 0.25) +
+      1.9 * Math.sin(s * 0.036 - 0.5) +
+      0.8 * Math.cos(s * 0.062));
+  const limit = ridgeHalfWidth(s) - 6.0;
   return clamp(raw, -limit, limit);
 }
 
@@ -147,18 +147,18 @@ export function pathHalfWidth(s) {
   const curv =
     Math.abs(trailCurvature(s)) +
     0.26 * Math.abs(pathOffset(s + 2) - 2 * pathOffset(s) + pathOffset(s - 2));
-  // Razor-narrow ~0.92 m singletrack on straights, widening to ~2.16 m dusty carved turns (photo-2).
-  return 0.46 + 0.62 * sm((curv - 0.004) / 0.02);
+  // Crisp ~2.1 m singletrack on straights, widening to ~3.7 m dusty carved corners.
+  return 1.05 + 0.8 * sm((curv - 0.004) / 0.02);
 }
 
 function rawDropY(ds) {
-  // Dramatic sweeping plunge immediately after the flat start pad so the basin opens right before you.
-  const steep = -0.132 * ds + 5.2 * Math.sin(ds * 0.0145) * 0.35;
+  // Smooth exhilarating downhill flow with readable crests and sweeping views.
+  const steep = -0.108 * ds + 4.4 * Math.sin(ds * 0.0145) * 0.35;
   const wave =
-    -3.8 * Math.sin(ds * 0.024) -
-    1.5 * Math.sin(ds * 0.056) -
-    0.55 * (Math.cos(ds * 0.095) - 1);
-  return sm(ds / 18) * (steep + wave);
+    -3.3 * Math.sin(ds * 0.023) -
+    1.3 * Math.sin(ds * 0.052) -
+    0.45 * (Math.cos(ds * 0.088) - 1);
+  return sm(ds / 20) * (steep + wave);
 }
 
 export function baseY(s) {
@@ -180,36 +180,37 @@ export function terrainYFromTrail(s, lat) {
   const flatMask = sm((s - START_FLAT_END) / 18);
   let y = baseY(s);
 
-  // Convex exposed ridge crown: gently falls away toward BOTH cliff lips so you ALWAYS see the cities!
+  // Subtle visual roll-off toward the cliff edges so the European cities stay in full panoramic view
+  // (cross-slope yaw pull is neutralized in physics.mjs so this never slides the player off!).
   const frac = Math.min(1, Math.abs(lat) / rhw);
-  const crownDrop = -Math.pow(frac, 1.85) * 2.15;
+  const crownDrop = -Math.pow(frac, 2.2) * 1.45;
   y += flatMask * crownDrop;
 
-  // Gentle organic meadow undulations (kept soft so flanks never wall the player inside a trench).
+  // Gentle organic meadow undulations across the wide alpine ridge.
   const distFromPath = Math.abs(lat - pOff);
-  const pathClear = sm((distFromPath - 1.0) / 2.6);
-  const edgeFade = 1 - sm((Math.abs(lat) - (rhw - 1.5)) / 1.8);
+  const pathClear = sm((distFromPath - 1.4) / 3.0);
+  const edgeFade = 1 - sm((Math.abs(lat) - (rhw - 2.0)) / 1.8);
   const swell =
-    0.72 * Math.sin(s * 0.031 + lat * 0.09) +
-    0.45 * Math.cos(s * 0.058 - lat * 0.14) +
-    0.25 * Math.sin(lat * 0.25 + s * 0.019);
+    0.65 * Math.sin(s * 0.028 + lat * 0.08) +
+    0.4 * Math.cos(s * 0.052 - lat * 0.12) +
+    0.2 * Math.sin(lat * 0.22 + s * 0.018);
   y += flatMask * pathClear * edgeFade * swell;
 
-  // Subtle flowing downhill rollers along the crest for crest air without hiding the horizon.
-  const roller = 0.65 * Math.sin(s * 0.07) * (0.6 + 0.4 * Math.cos(s * 0.019));
+  // Flowing downhill rollers along the crest for big-air flow.
+  const roller = 0.58 * Math.sin(s * 0.068) * (0.6 + 0.4 * Math.cos(s * 0.019));
   y += flatMask * edgeFade * roller;
 
-  // Slight bank cradling curved corners along the path.
+  // Supportive outer berm cradling curved corners along the path.
   const curv = trailCurvature(s);
   const dPath = lat - pOff;
-  if (Math.abs(dPath) < 3.0 && Math.abs(curv) > 0.002) {
+  if (Math.abs(dPath) < 4.2 && Math.abs(curv) > 0.0018) {
     const out = -dPath * Math.sign(curv);
-    if (out > 0) y += flatMask * sm(out / 2.4) * Math.min(0.65, Math.abs(curv) * 68);
+    if (out > 0) y += flatMask * sm(out / 3.0) * Math.min(0.8, Math.abs(curv) * 80);
   }
 
-  // Subtle worn depression along the narrow singletrack rut.
-  if (distFromPath < 0.95) {
-    y -= flatMask * (1 - sm(distFromPath / 0.95)) * 0.06;
+  // Subtle worn depression along the dirt trail.
+  if (distFromPath < 1.2) {
+    y -= flatMask * (1 - sm(distFromPath / 1.2)) * 0.06;
   }
 
   // Sheer near-vertical striated limestone cliff wall plunging smoothly down to VALLEY_Y.
@@ -358,11 +359,11 @@ function buildRidgeProps() {
     const pOff = pathOffset(s);
     const side = rng() < 0.5 ? -1 : 1;
     const lat = clamp(
-      pOff + side * (2.3 + rng() * Math.max(1.8, rhw - 3.9)),
-      -(rhw - 1.45),
-      rhw - 1.45
+      pOff + side * (3.6 + rng() * Math.max(3.0, rhw - 6.0)),
+      -(rhw - 2.2),
+      rhw - 2.2
     );
-    if (Math.abs(lat - pOff) < 1.9) continue;
+    if (Math.abs(lat - pOff) < 3.2) continue;
     const { wx, wz } = trailToWorld(s, lat);
     const y = terrainYFromTrail(s, lat);
     const r = 0.28 + rng() * 0.46;
