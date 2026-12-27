@@ -13,6 +13,7 @@ import {
   mix,
   pathHalfWidth,
   pathOffset,
+  pathYaw,
   ridgeHalfWidth,
   ridgeRadius,
   sampleSurface,
@@ -1102,6 +1103,160 @@ const specArmGroups = [];
   }
 }
 
+// ---------- Iconic 3D Checkered Finish Line Arch, Ground Strip & Fluttering Flags ----------
+const finishFlags = [];
+{
+  const fS = COURSE_LEN;
+  const fLat = pathOffset(fS);
+  const fPos = trailToWorld(fS, fLat);
+  const fY = terrainYFromTrail(fS, fLat);
+  const fYaw = pathYaw(fS);
+
+  const finishStripTex = makeTexture(
+    512,
+    (ctx, n) => {
+      const cols = 16;
+      const rows = 2;
+      const cw = n / cols;
+      const ch = n / rows;
+      for (let r = 0; r < rows; r++) {
+        for (let c = 0; c < cols; c++) {
+          ctx.fillStyle = (r + c) % 2 === 0 ? '#f7f7f2' : '#181c22';
+          ctx.fillRect(c * cw, r * ch, cw + 1, ch + 1);
+        }
+      }
+    },
+    true
+  );
+  finishStripTex.wrapS = finishStripTex.wrapT = T.ClampToEdgeWrapping;
+
+  const bannerCv = document.createElement('canvas');
+  bannerCv.width = 1024;
+  bannerCv.height = 192;
+  {
+    const ctx = bannerCv.getContext('2d');
+    const w = bannerCv.width;
+    const h = bannerCv.height;
+    ctx.fillStyle = '#142230';
+    ctx.fillRect(0, 0, w, h);
+    ctx.fillStyle = '#ffb82e';
+    ctx.fillRect(0, 0, w, 16);
+    ctx.fillRect(0, h - 16, w, 16);
+    const sq = 32;
+    for (let y = 16; y < h - 16; y += sq) {
+      const row = Math.floor((y - 16) / sq);
+      for (let c = 0; c < 4; c++) {
+        const isW = (row + c) % 2 === 0;
+        ctx.fillStyle = isW ? '#f7f7f2' : '#181c22';
+        ctx.fillRect(c * sq, y, sq, sq);
+        ctx.fillRect(w - (c + 1) * sq, y, sq, sq);
+      }
+    }
+    ctx.fillStyle = '#ffffff';
+    ctx.font = '900 116px Impact, Arial Black, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('FINISH', w * 0.5, h * 0.54);
+  }
+  const finishBannerTex = new T.CanvasTexture(bannerCv);
+  finishBannerTex.colorSpace = T.SRGBColorSpace;
+  finishBannerTex.anisotropy = min(8, renderer.capabilities.getMaxAnisotropy());
+  finishBannerTex.wrapS = finishBannerTex.wrapT = T.ClampToEdgeWrapping;
+
+  const finGrp = grp();
+  finGrp.position.set(fPos.wx, fY, fPos.wz);
+  finGrp.rotation.y = fYaw;
+
+  const pillarMat = stdMat(0x232d37, 0.35, 0.52);
+  const trimGold = stdMat(0xf5a623, 0.35, 0.36);
+  const stripMat = new T.MeshLambertMaterial({
+    map: finishStripTex,
+    polygonOffset: true,
+    polygonOffsetFactor: -3,
+  });
+  const bannerMat = new T.MeshLambertMaterial({ map: finishBannerTex });
+
+  // Ground checkered finish line strip conformed flush to the terrain across the trail.
+  const stripGeo = new T.PlaneGeometry(11.6, 2.2, 16, 2);
+  stripGeo.rotateX(-PI / 2);
+  const spAttr = stripGeo.attributes.position;
+  for (let i = 0; i < spAttr.count; i++) {
+    const lx = spAttr.getX(i);
+    const lz = spAttr.getZ(i);
+    const wx = fPos.wx + lx * cos(fYaw) + lz * sin(fYaw);
+    const wz = fPos.wz - lx * sin(fYaw) + lz * cos(fYaw);
+    const gy = sampleSurface(wx, wz, fS).y;
+    spAttr.setY(i, gy - fY + 0.09);
+  }
+  stripGeo.computeVertexNormals();
+  addMesh(finGrp, stripGeo, stripMat, [0, 0, 0], false, true);
+
+  // Twin tall steel finish gantry pillars straddling the trail with generous 11.4m opening.
+  const halfSpan = 5.7;
+  for (const s of [-1, 1]) {
+    box(finGrp, pillarMat, [s * halfSpan, 3.6, 0], [0.58, 7.6, 0.58]);
+    box(finGrp, trimGold, [s * halfSpan, 0.45, 0], [0.74, 0.5, 0.74]);
+    box(finGrp, trimGold, [s * halfSpan, 6.7, 0], [0.74, 0.35, 0.74]);
+  }
+  // Top structural truss beam + overhead FINISH banner board (visible both ways!).
+  box(finGrp, pillarMat, [0, 6.95, 0], [halfSpan * 2 + 0.65, 0.36, 0.54]);
+  addMesh(
+    finGrp,
+    new T.BoxGeometry(halfSpan * 2 - 0.5, 1.85, 0.34),
+    [pillarMat, pillarMat, pillarMat, pillarMat, bannerMat, bannerMat],
+    [0, 5.8, 0],
+    true,
+    false
+  );
+
+  // Crisp 4x8 square checker texture for vertical finish-chute pennants.
+  const flagCheckTex = makeTexture(
+    128,
+    (ctx, n) => {
+      const cols = 4;
+      const rows = 8;
+      const cw = n / cols;
+      const ch = n / rows;
+      for (let r = 0; r < rows; r++) {
+        for (let c = 0; c < cols; c++) {
+          ctx.fillStyle = (r + c) % 2 === 0 ? '#f7f7f2' : '#181c22';
+          ctx.fillRect(c * cw, r * ch, cw + 1, ch + 1);
+        }
+      }
+    },
+    true
+  );
+  flagCheckTex.wrapS = flagCheckTex.wrapT = T.ClampToEdgeWrapping;
+
+  // 6 fluttering finish-chute pennants leading into the finish gate.
+  const flagClothA = new T.MeshLambertMaterial({ color: 0xffb82e, side: T.DoubleSide });
+  const flagClothB = new T.MeshLambertMaterial({ map: flagCheckTex, side: T.DoubleSide });
+  const poleMat = stdMat(0x2c3640, 0.5, 0.45);
+  for (const ds of [26, 16, 7]) {
+    const sPos = fS - ds;
+    const pOff = pathOffset(sPos);
+    const yaw = pathYaw(sPos);
+    for (const side of [-1, 1]) {
+      const lat = pOff + side * 6.0;
+      const wp = trailToWorld(sPos, lat);
+      const wy = terrainYFromTrail(sPos, lat);
+      const fg = grp();
+      fg.position.set(wp.wx, wy - 0.1, wp.wz);
+      fg.rotation.y = yaw;
+      tube(fg, poleMat, [0, 0, 0], [0, 4.1, 0], 0.055, 0.04, 8);
+      const cloth = addMesh(
+        fg,
+        new T.PlaneGeometry(0.95, 2.35),
+        ds === 16 ? flagClothB : flagClothA,
+        [-side * 0.52, 2.75, 0],
+        true,
+        false
+      );
+      finishFlags.push({ mesh: cloth, phase: ds * 0.4 + side });
+    }
+  }
+}
+
 // ---------- Detailed Red/Black Downhill Rival Rider (Matches photo-2..photo-5) ----------
 const blackMat = stdMat(0x14181c, 0.15, 0.62);
 const rubberMat = stdMat(0x1a1a1c, 0.02, 0.94);
@@ -1541,6 +1696,19 @@ function snapCamera() {
   chaseLook.set(player.wx + fx * 12, player.wy + 1.0, player.wz + fz * 12);
 }
 
+const distValEl = $('distVal');
+const distFillEl = $('distFill');
+let lastDistShown = -1;
+function updateDistHud() {
+  const rem = max(0, Math.round(COURSE_LEN - player.s));
+  if (rem !== lastDistShown) {
+    lastDistShown = rem;
+    distValEl.textContent = `${rem.toLocaleString()} m`;
+  }
+  const pct = clamp((player.s / COURSE_LEN) * 100, 0, 100);
+  distFillEl.style.width = `${pct.toFixed(1)}%`;
+}
+
 function startRide(startS = 0, rivalOffset = 18) {
   player = createRider(0, false, startS);
   rival = createRider(1, true, min(COURSE_LEN - 10, startS + rivalOffset));
@@ -1555,6 +1723,8 @@ function startRide(startS = 0, rivalOffset = 18) {
   }
   elapsed = 0;
   ridingTime = 0;
+  lastDistShown = -1;
+  updateDistHud();
   learnedSet.clear();
   learnedDone = false;
   $('hint').classList.remove('learned');
@@ -1634,12 +1804,25 @@ function emitEvents(p, isPlayer) {
       else if (ev.type === 'trick') sound.trick();
       else if (ev.type === 'finish') {
         sound.finish();
+        updateDistHud();
+        for (let k = 0; k < 20; k++) {
+          spawnDust(
+            p.wx + (rand() - 0.5) * 3.0,
+            p.wy + 0.5 + rand() * 1.6,
+            p.wz + (rand() - 0.5) * 3.0,
+            (rand() - 0.5) * 5.0,
+            1.4 + rand() * 2.8,
+            (rand() - 0.5) * 5.0,
+            1.1 + rand() * 0.7,
+            1.0 + rand() * 0.5
+          );
+        }
         const mins = floor(elapsed / 60);
         const secs = (elapsed % 60).toFixed(2).padStart(5, '0');
         openModal(
-          'Finish',
+          'Finish Line',
           `${mins}:${secs}`,
-          `Flips: <strong>${player.flips}</strong> &nbsp;·&nbsp; Crashes: <strong>${player.crashes}</strong>`,
+          `Course: <strong>${COURSE_LEN.toLocaleString()} m</strong> &nbsp;·&nbsp; Flips: <strong>${player.flips}</strong> &nbsp;·&nbsp; Crashes: <strong>${player.crashes}</strong>`,
           'Ride again',
           () => startRide(0),
           'Menu',
@@ -1699,6 +1882,7 @@ function tickSim(dt) {
     }
   }
 
+  updateDistHud();
   $('tip').textContent = player.flash > 0 ? player.msg : '';
   $('tip').classList.toggle('danger', player.crashed);
 }
@@ -1709,9 +1893,12 @@ function renderFrame(dt) {
   const r = isMenu ? player : player;
   const usePOV = !isMenu && camMode === 0 && !r.flipping && !r.crashed;
 
-  // Animate cheering spectator arms (negative sign swings outward cleanly away from head!).
+  // Animate cheering spectator arms & fluttering finish-chute flags.
   for (const s of specArmGroups) {
     s.arm.rotation.z = -s.side * (0.36 + 0.2 * sin(clock * 6.5 + s.phase));
+  }
+  for (const fl of finishFlags) {
+    fl.mesh.rotation.y = 0.22 * sin(clock * 4.8 + fl.phase);
   }
 
   // Place player & rival bike meshes.
@@ -1930,6 +2117,7 @@ if (CAP_MODE) {
         rival.vz = -cos(rival.yaw) * rival.v;
       }
       snapCamera();
+      updateDistHud();
     },
     spawnRivalDust(count = 14) {
       for (let i = 0; i < count; i++) {
